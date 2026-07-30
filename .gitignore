@@ -1,0 +1,9 @@
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/shortlist.json
+data/_*.py
+data/_task_*.xml
+out/
+__pycache__/
+*.pyc

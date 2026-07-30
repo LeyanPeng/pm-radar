@@ -1,0 +1,589 @@
+# -*- coding: utf-8 -*-
+"""Stage 1 — collect. Pull every source into the articles table.
+
+Guarantees:
+  * One dead source never aborts the run (adapters return errors, not raises).
+  * Resumable: per-source checkpoints keyed by run date, so an interrupted run
+    (sleep / lock / logoff) skips what already succeeded.
+  * Nothing is silently dropped for want of a permission — CDP-only sources
+    land in permission_issues and are surfaced in the digest.
+
+Usage:
+    python scripts/collect.py --dry-run --verbose
+    python scripts/collect.py --resume
+    python scripts/collect.py --only 36kr,huxiu --verbose
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from datetime import datetime, timedelta, timezone
+
+import _bootstrap  # noqa: F401
+
+import adapters
+import db
+import powerguard
+import urlnorm
+from config import lexicon, settings, sources
+
+STAGE = "collect"
+
+
+# ---------------------------------------------------------------------------
+# classification
+# ---------------------------------------------------------------------------
+
+def _hits(text: str, terms) -> int:
+    return sum(1 for t in terms if t in text)
+
+
+def classify_lane(title: str, summary: str, hint: str = "mixed") -> str:
+    """Content domain: 'ai' or 'biz'.
+
+    AI terms are weighted 2x in the title because a title mention means the
+    piece is *about* AI, whereas a body mention is often just context. The
+    source hint only breaks genuine ties — a 36氪 piece about GPT-5 pricing is
+    AI, not biz, regardless of the outlet.
+    """
+    t = (title or "").lower()
+    s = (summary or "")[:1500].lower()
+    ai = _hits(t, lexicon.AI_TERMS) * 2 + _hits(s, lexicon.AI_TERMS)
+    biz = _hits(t, lexicon.BIZ_TERMS) * 2 + _hits(s, lexicon.BIZ_TERMS)
+
+    if ai > biz:
+        return "ai"
+    if biz > ai:
+        return "biz"
+    if hint in ("ai", "biz"):
+        return hint
+    return "biz" if biz else "ai"
+
+
+def extract_tags(title: str, summary: str) -> list[str]:
+    """PM lexicon group names that this article touches — the unit the affinity
+    model learns on ("你最近连点定价相关的文章")."""
+    blob = f"{title} {summary}".lower()
+    tags = []
+    for group, (_w, terms) in lexicon.PM_LEXICON.items():
+        if any(term in blob for term in terms):
+            tags.append(group)
+    return tags
+
+
+def _age_days(published_at: str | None, now: datetime) -> float | None:
+    if not published_at:
+        return None
+    try:
+        dt = datetime.strptime(published_at, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=timezone.utc
+        )
+    except ValueError:
+        return None
+    return (now - dt).total_seconds() / 86400.0
+
+
+def assign_weight_lane(age_days: float | None, cfg: dict) -> str:
+    """Which weight set applies. 'evergreen' is the >1-week backfill lane;
+    fresh items start as 'main' and score.py additionally scores them as news."""
+    w = cfg["windows"]
+    if age_days is None:
+        return "main"
+    if age_days > w["evergreen_min_days"]:
+        return "evergreen"
+    return "main"
+
+
+def in_window(age_days: float | None, cfg: dict) -> bool:
+    """Reject anything older than the evergreen horizon.
+
+    Several feeds ship their entire history — OpenAI's RSS returned 1055 items
+    and DeepMind's 100 on first run. Without this gate the DB fills with years
+    of posts that can never be selected (the evergreen lane caps at 10 months),
+    which bloats every downstream IDF/SimHash pass for nothing.
+
+    Items with no date survive: a missing pubDate is common on scraped listings
+    and is handled later via body_confidence, not by discarding the article.
+    """
+    if age_days is None:
+        return True
+    return age_days <= cfg["windows"]["evergreen_max_days"]
+
+
+# ---------------------------------------------------------------------------
+# persistence
+# ---------------------------------------------------------------------------
+
+UPSERT_COLS = (
+    "url_canonical url_raw title title_orig source source_key source_tier lane "
+    "weight_lane published_at discovered_at raw_summary body_text word_count "
+    "view_count comment_count point_count aihot_id aihot_score "
+    "aihot_source_count aihot_signal_count placement_rank placement_slot "
+    "tags category auto_pass status"
+).split()
+
+
+def _row_from_item(item: dict, src, now: datetime, cfg: dict) -> dict | None:
+    url_raw = (item.get("url") or "").strip()
+    canonical = urlnorm.canonicalize(url_raw)
+    if not canonical or not item.get("title"):
+        return None
+
+    source_name = item.get("source") or src.name
+    tier = sources.tier_of(item.get("source_key") or src.key, source_name)
+    auto_pass = 1 if tier == "S" else 0
+
+    title = item["title"]
+    summary = item.get("raw_summary") or ""
+    body = item.get("body_text") or ""
+    lane = classify_lane(title, summary or body[:1500], src.lane_hint)
+    age = _age_days(item.get("published_at"), now)
+    if not in_window(age, cfg):
+        return None
+
+    return {
+        "url_canonical": canonical,
+        "url_raw": url_raw,
+        "title": title,
+        "title_orig": item.get("title_orig") or "",
+        "source": source_name,
+        "source_key": item.get("source_key") or src.key,
+        "source_tier": tier,
+        "lane": lane,
+        "weight_lane": assign_weight_lane(age, cfg),
+        "published_at": item.get("published_at"),
+        "discovered_at": item.get("discovered_at") or db.utcnow(),
+        "raw_summary": summary,
+        "body_text": body,
+        "word_count": count_words(body or summary),
+        "view_count": item.get("view_count"),
+        "comment_count": item.get("comment_count"),
+        "point_count": item.get("point_count"),
+        "aihot_id": item.get("aihot_id") or "",
+        "aihot_score": item.get("aihot_score"),
+        "aihot_source_count": item.get("aihot_source_count"),
+        "aihot_signal_count": item.get("aihot_signal_count"),
+        "placement_rank": item.get("placement_rank"),
+        "placement_slot": item.get("placement_slot") or "normal",
+        "tags": ",".join(extract_tags(title, summary)),
+        "category": item.get("category") or "",
+        "auto_pass": auto_pass,
+        "status": "new",
+    }
+
+
+def count_words(text: str) -> int:
+    """CJK chars count 1 each; latin runs count as words. Mixed text is the norm."""
+    if not text:
+        return 0
+    cjk = sum(1 for ch in text if "一" <= ch <= "鿿")
+    latin = len([w for w in __import__("re").findall(r"[A-Za-z][A-Za-z'\-]+", text)])
+    return cjk + latin
+
+
+def upsert(conn, row: dict) -> str:
+    """Insert or enrich. Returns 'new' | 'updated' | 'skipped'.
+
+    Enrichment matters because the same article legitimately arrives twice with
+    different richness: aihot gives us corroboration counts but no body, the
+    site's RSS gives a body but no cross-source signal. We keep the union
+    rather than letting whichever source arrived second win.
+    """
+    existing = conn.execute(
+        "SELECT * FROM articles WHERE url_canonical=?", (row["url_canonical"],)
+    ).fetchone()
+
+    if existing is None:
+        cols = ",".join(UPSERT_COLS)
+        marks = ",".join("?" * len(UPSERT_COLS))
+        conn.execute(
+            f"INSERT INTO articles({cols}) VALUES({marks})",
+            [row[c] for c in UPSERT_COLS],
+        )
+        return "new"
+
+    updates: dict = {}
+
+    # Longer body / summary wins.
+    if len(row["body_text"] or "") > len(existing["body_text"] or ""):
+        updates["body_text"] = row["body_text"]
+        updates["word_count"] = row["word_count"]
+    if len(row["raw_summary"] or "") > len(existing["raw_summary"] or ""):
+        updates["raw_summary"] = row["raw_summary"]
+
+    # Fill blanks, never overwrite a known value with NULL.
+    for col in ("published_at", "title_orig", "aihot_id", "category",
+                "view_count", "comment_count", "point_count",
+                "aihot_score", "aihot_source_count", "aihot_signal_count"):
+        if not existing[col] and row.get(col):
+            updates[col] = row[col]
+
+    # A better tier wins (S beats A beats B): the whitelisted 公众号 version of
+    # a story should not be demoted by a later generic pickup.
+    order = {"S": 3, "A": 2, "B": 1, "C": 0}
+    if order.get(row["source_tier"], 0) > order.get(existing["source_tier"], 0):
+        updates["source_tier"] = row["source_tier"]
+        updates["source"] = row["source"]
+        updates["source_key"] = row["source_key"]
+        updates["auto_pass"] = row["auto_pass"]
+
+    # Strongest placement slot wins.
+    slot_order = {"hero": 5, "kingkong": 4, "headline": 3, "pinned": 3,
+                  "editor": 2, "normal": 1, "": 0}
+    if slot_order.get(row["placement_slot"], 0) > slot_order.get(
+        existing["placement_slot"] or "", 0
+    ):
+        updates["placement_slot"] = row["placement_slot"]
+    if existing["placement_rank"] is None and row["placement_rank"] is not None:
+        updates["placement_rank"] = row["placement_rank"]
+
+    if row["tags"] and row["tags"] != (existing["tags"] or ""):
+        merged = sorted(set((existing["tags"] or "").split(",")) |
+                        set(row["tags"].split(",")) - {""})
+        updates["tags"] = ",".join(t for t in merged if t)
+
+    if not updates:
+        return "skipped"
+
+    sets = ",".join(f"{k}=?" for k in updates)
+    conn.execute(
+        f"UPDATE articles SET {sets} WHERE id=?",
+        [*updates.values(), existing["id"]],
+    )
+    return "updated"
+
+
+# ---------------------------------------------------------------------------
+# hot-topics corroboration merge
+# ---------------------------------------------------------------------------
+
+def apply_placement_only(conn, items: list[dict]) -> tuple[int, int]:
+    """Apply rank/slot from a placement-only listing onto rows we already have.
+
+    Used for 虎嗅, whose listing page exposes reliable article ORDER but no
+    titles. Inserting these as articles would create title-less ghost rows, so
+    they only ever update placement on a row some feed already supplied.
+    Returns (matched, unmatched).
+    """
+    matched = unmatched = 0
+    slot_order = {"hero": 5, "kingkong": 4, "headline": 3, "pinned": 3,
+                  "editor": 2, "normal": 1, "": 0}
+    for it in items:
+        canonical = urlnorm.canonicalize(it.get("url") or "")
+        if not canonical:
+            continue
+        row = conn.execute(
+            "SELECT id, placement_slot, placement_rank FROM articles "
+            "WHERE url_canonical=?", (canonical,)
+        ).fetchone()
+        if row is None:
+            unmatched += 1
+            continue
+        new_slot = it.get("placement_slot") or "normal"
+        keep_slot = (row["placement_slot"]
+                     if slot_order.get(row["placement_slot"] or "", 0)
+                     >= slot_order.get(new_slot, 0) else new_slot)
+        conn.execute(
+            "UPDATE articles SET placement_slot=?, placement_rank=COALESCE(?, placement_rank) "
+            "WHERE id=?",
+            (keep_slot, it.get("placement_rank"), row["id"]),
+        )
+        matched += 1
+    conn.commit()
+    return matched, unmatched
+
+
+def merge_corroboration(conn, topics: list[dict], verbose: bool = False) -> int:
+    """Push sourceCount/signalCount onto whichever stored row matches, and flag
+    stories a whitelisted 公众号 also covered (a real placement signal: it
+    passed a second human filter)."""
+    n = 0
+    for t in topics:
+        canonical = urlnorm.canonicalize(t.get("url") or "")
+        if not canonical:
+            continue
+        row = conn.execute(
+            "SELECT id, placement_slot FROM articles WHERE url_canonical=?",
+            (canonical,),
+        ).fetchone()
+        if row is None:
+            continue
+        mp_covered = any(
+            sources.is_wechat_whitelist(sn) for sn in (t.get("source_names") or [])
+        )
+        conn.execute(
+            """UPDATE articles
+                  SET aihot_source_count=COALESCE(?, aihot_source_count),
+                      aihot_signal_count=COALESCE(?, aihot_signal_count),
+                      placement_slot=CASE WHEN ? THEN 'hero' ELSE placement_slot END
+                WHERE id=?""",
+            (t.get("aihot_source_count"), t.get("aihot_signal_count"),
+             1 if mp_covered else 0, row["id"]),
+        )
+        n += 1
+    conn.commit()
+    return n
+
+
+# ---------------------------------------------------------------------------
+# evergreen backfill via the daily archive
+# ---------------------------------------------------------------------------
+
+def collect_evergreen_archive(conn, cfg: dict, http_kw: dict, *,
+                              dry_run: bool, verbose: bool) -> tuple[int, list[str]]:
+    """Walk aihot's daily-report archive backwards.
+
+    The items API is hard-capped at a 7-day window, so the editorial archive is
+    the only route to the 1-week..10-month range the evergreen lane needs.
+    """
+    win = cfg["windows"]
+    dates, errs = adapters.aihot_v1.fetch_daily_archive(limit=180, http_kw=http_kw)
+    if not dates:
+        return 0, errs
+
+    today = datetime.now(timezone.utc).date()
+    lo = today - timedelta(days=win["evergreen_max_days"])
+    hi = today - timedelta(days=win["evergreen_min_days"])
+
+    # Sample the range rather than fetching 180 reports every morning: weekly
+    # strides give broad coverage at ~40 requests, and anything genuinely
+    # evergreen stays relevant across a week-wide sampling grid.
+    wanted = []
+    for d in dates:
+        try:
+            dd = datetime.strptime(d, "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        if lo <= dd <= hi:
+            wanted.append((dd, d))
+    wanted.sort(reverse=True)
+    picked = [d for i, (_dd, d) in enumerate(wanted) if i % 7 == 0][:40]
+
+    total = 0
+    errors = list(errs)
+    src = sources.BY_KEY["aihot_daily"]
+    now = datetime.now(timezone.utc)
+
+    for d in picked:
+        if db.checkpoint_done(conn, d, "evergreen", "aihot_daily"):
+            continue
+        items, e = adapters.aihot_v1.fetch_daily(d, source_key="aihot_daily",
+                                                 http_kw=http_kw)
+        errors.extend(e)
+        if dry_run:
+            total += len(items)
+            db.checkpoint_set(conn, d, "evergreen", "aihot_daily", True, len(items))
+            continue
+        n = 0
+        for it in items:
+            row = _row_from_item(it, src, now, cfg)
+            if row is None:
+                continue
+            row["weight_lane"] = "evergreen"
+            if upsert(conn, row) != "skipped":
+                n += 1
+        conn.commit()
+        db.checkpoint_set(conn, d, "evergreen", "aihot_daily", True, n)
+        total += n
+        if verbose:
+            print(f"    archive {d}: {n} 条")
+
+    return total, errors
+
+
+# ---------------------------------------------------------------------------
+# main
+# ---------------------------------------------------------------------------
+
+def run(*, only: list[str] | None = None, dry_run: bool = False,
+        verbose: bool = False, resume: bool = False, include_cdp: bool = False,
+        skip_evergreen: bool = False, skip_guard: bool = False) -> int:
+    cfg = settings()
+    if not skip_guard:
+        powerguard.guard_or_exit()
+
+    conn = db.connect()
+    db.init(conn)
+
+    run_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    http_kw = {
+        "user_agent": cfg["fetch"]["user_agent"],
+        "timeout": cfg["fetch"]["timeout_sec"],
+        "retries": cfg["fetch"]["max_retries"],
+        "polite_delay_ms": cfg["fetch"]["polite_delay_ms"],
+    }
+
+    srcs = sources.enabled_sources(include_cdp=include_cdp)
+    if only:
+        wanted = {k.strip() for k in only if k.strip()}
+        srcs = [s for s in srcs if s.key in wanted]
+        if not srcs:
+            print(f"没有匹配的信源：{sorted(wanted)}", file=sys.stderr)
+            return 2
+
+    now = datetime.now(timezone.utc)
+    totals = {"new": 0, "updated": 0, "skipped": 0}
+    all_errors: list[str] = []
+    hot_topics: list[dict] = []
+    per_source = []
+
+    print(f"PM Radar collect · {run_date} · {len(srcs)} 个信源"
+          f"{' · DRY RUN' if dry_run else ''}")
+    print("-" * 78)
+
+    for src in srcs:
+        if resume and db.checkpoint_done(conn, run_date, STAGE, src.key):
+            if verbose:
+                print(f"  ⏭  {src.name:<28} 今日已完成，跳过")
+            continue
+
+        items, errors = adapters.collect_source(
+            src, http_kw=http_kw, want_detail=not dry_run,
+            window="7d",
+        )
+        all_errors.extend(errors)
+
+        if src.key == "aihot_hot_topics":
+            hot_topics = items
+
+        counts = {"new": 0, "updated": 0, "skipped": 0}
+        placement_items = [i for i in items if i.get("placement_only")]
+        content_items = [i for i in items if not i.get("placement_only")]
+        dropped_old = 0
+        placed = unmatched = 0
+
+        if not dry_run:
+            if placement_items:
+                placed, unmatched = apply_placement_only(conn, placement_items)
+            for it in content_items:
+                age = _age_days(it.get("published_at"), now)
+                if not in_window(age, cfg):
+                    dropped_old += 1
+                    continue
+                row = _row_from_item(it, src, now, cfg)
+                if row is None:
+                    continue
+                counts[upsert(conn, row)] += 1
+            conn.commit()
+        else:
+            dropped_old = sum(
+                1 for it in content_items
+                if not in_window(_age_days(it.get("published_at"), now), cfg)
+            )
+        for k in counts:
+            totals[k] += counts[k]
+        totals["dropped_old"] = totals.get("dropped_old", 0) + dropped_old
+
+        newest = max((i.get("published_at") or "" for i in items), default="")
+        ok = bool(items) or not errors
+        db.checkpoint_set(conn, run_date, STAGE, src.key, ok,
+                          len(items), "; ".join(errors)[:900])
+        per_source.append({
+            "key": src.key, "name": src.name, "tier": src.tier,
+            "adapter": src.adapter, "n": len(items), "newest": newest,
+            "errors": errors, "counts": counts,
+        })
+
+        flag = "✅" if items else ("⚠️ " if errors else "  ")
+        line = (f"  {flag} {src.name:<28} {src.tier}  {src.adapter:<9} "
+                f"{len(items):>4} 条")
+        if placement_items:
+            line += f"  [版面位] 匹配 {placed} / 未匹配 {unmatched}"
+        elif not dry_run:
+            line += f"  (+{counts['new']} 新 / {counts['updated']} 补全)"
+        if dropped_old:
+            line += f"  ⏳{dropped_old} 条超出 10 个月窗口已丢弃"
+        if newest:
+            line += f"  最新 {newest[:16].replace('T', ' ')}"
+        print(line)
+        if errors and verbose:
+            for e in errors[:3]:
+                print(f"       ↳ {e}")
+
+    # CDP sources: report as a permission gap, never as silent absence.
+    cdp_srcs = [s for s in sources.SOURCES
+                if s.adapter == "cdp" and not (include_cdp and s.enabled)]
+    if cdp_srcs:
+        wechat = [s for s in cdp_srcs if s.needs_permission == "wechat_cdp"]
+        chrome = [s for s in cdp_srcs if s.needs_permission == "chrome_cdp"]
+        if wechat:
+            db.record_permission_issue(
+                conn, "wechat_cdp",
+                "微信公众号真实推文抓取未开启",
+                "缺少：" + "、".join(s.extra.get("account", s.name) for s in wechat)
+                + " 的公众号原文（目前只有官网版本 / aihot 收录部分）",
+                "在 config/settings.json 把 wechat.cdp_enabled 改为 true，"
+                "并确保 Chrome 已授权远程调试（chrome://inspect/#remote-debugging）"
+                "且已登录微信。注意：公众号对自动化操作检测严格，存在账号风险。",
+            )
+        if chrome:
+            db.record_permission_issue(
+                conn, "chrome_cdp",
+                "浏览器 CDP 未启用",
+                "缺少：" + "、".join(s.name for s in chrome) + "（静态抓取被 403 拦截）",
+                "运行 web-access skill 的 check-deps.mjs，在 Chrome 弹窗点允许；"
+                "或访问 chrome://inspect/#remote-debugging 勾选允许远程调试。",
+            )
+        print(f"  🔒 {len(cdp_srcs)} 个信源需要浏览器权限，已记入权限清单（见简报页顶部）")
+
+    if hot_topics and not dry_run:
+        n = merge_corroboration(conn, hot_topics, verbose)
+        print(f"  🔗 多源印证：{n} 条文章合并了 sourceCount/signalCount")
+
+    if not skip_evergreen:
+        print("  ⏳ 长青回溯（aihot 日报存档，1 周前 ~ 10 个月）…")
+        n_ev, ev_errs = collect_evergreen_archive(
+            conn, cfg, http_kw, dry_run=dry_run, verbose=verbose
+        )
+        all_errors.extend(ev_errs)
+        print(f"     长青候选 {n_ev} 条")
+
+    print("-" * 78)
+    ok_srcs = sum(1 for p in per_source if p["n"] > 0)
+    print(f"信源成功 {ok_srcs}/{len(per_source)} · 抓到 {sum(p['n'] for p in per_source)} 条"
+          f" · 入库 +{totals['new']} 新 / {totals['updated']} 补全 / {totals['skipped']} 无变化"
+          f" · 超窗丢弃 {totals.get('dropped_old', 0)}")
+
+    if all_errors:
+        print(f"\n{len(all_errors)} 个问题：")
+        for e in all_errors[:20]:
+            print(f"  • {e}")
+        if len(all_errors) > 20:
+            print(f"  … 另有 {len(all_errors) - 20} 条")
+
+    dead = [p for p in per_source if p["n"] == 0]
+    if dead:
+        print(f"\n零产出信源 {len(dead)} 个（需要修抓取器）：",
+              ", ".join(p["key"] for p in dead))
+
+    db.log_run(conn, STAGE, True, json.dumps(
+        {"sources": len(per_source), "ok": ok_srcs, "totals": totals,
+         "errors": len(all_errors)}, ensure_ascii=False))
+    conn.close()
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="PM Radar — 多源抓取")
+    ap.add_argument("--dry-run", action="store_true", help="只抓不写库")
+    ap.add_argument("--verbose", "-v", action="store_true")
+    ap.add_argument("--only", default="", help="逗号分隔的信源 key")
+    ap.add_argument("--resume", action="store_true", help="跳过今日已成功的信源")
+    ap.add_argument("--include-cdp", action="store_true",
+                    help="包含需要浏览器的信源（通常由 skill 驱动，不在此处）")
+    ap.add_argument("--skip-evergreen", action="store_true")
+    ap.add_argument("--skip-guard", action="store_true",
+                    help="跳过睡眠/息屏门禁（调试用）")
+    a = ap.parse_args()
+
+    return run(
+        only=a.only.split(",") if a.only else None,
+        dry_run=a.dry_run, verbose=a.verbose, resume=a.resume,
+        include_cdp=a.include_cdp, skip_evergreen=a.skip_evergreen,
+        skip_guard=a.skip_guard,
+    )
+
+
+if __name__ == "__main__":
+    sys.exit(main())

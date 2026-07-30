@@ -1,0 +1,188 @@
+{
+  "_comment": "PM Radar 全局配置。三套 lane 权重各自归一到 1.0。learn.py 会在护栏内调整这些基线的副本（写入 weights 表），本文件始终保存基线（base），用于计算护栏上下限。",
+
+  "weights_base": {
+    "main": {
+      "pm_relevance":     0.20,
+      "placement":        0.15,
+      "source_authority": 0.15,
+      "depth":            0.14,
+      "popularity":       0.12,
+      "recency":          0.10,
+      "corroboration":    0.08,
+      "novelty":          0.06,
+      "evergreen":        0.00
+    },
+    "news": {
+      "pm_relevance":     0.08,
+      "placement":        0.16,
+      "source_authority": 0.12,
+      "depth":            0.00,
+      "popularity":       0.14,
+      "recency":          0.26,
+      "corroboration":    0.20,
+      "novelty":          0.04,
+      "evergreen":        0.00
+    },
+    "evergreen": {
+      "pm_relevance":     0.16,
+      "placement":        0.00,
+      "source_authority": 0.10,
+      "depth":            0.22,
+      "popularity":       0.18,
+      "recency":          0.00,
+      "corroboration":    0.00,
+      "novelty":          0.06,
+      "evergreen":        0.28
+    }
+  },
+
+  "quality_weights": {
+    "_comment": "textquality.py 六项子指标。字数不在其中——字数只作为 body_confidence 置信度调节。",
+    "info_density":      0.18,
+    "lexical_richness":  0.15,
+    "argument_structure":0.22,
+    "conceptual_breadth":0.18,
+    "thinking_depth":    0.17,
+    "expressive_novelty":0.10
+  },
+
+  "quality_params": {
+    "mattr_window": 100,
+    "drift_healthy_low": 0.35,
+    "drift_healthy_high": 0.70,
+    "syntax_optimal_sentence_len_cjk": 46,
+    "syntax_optimal_sentence_len_latin": 22,
+    "syntax_max_adjust": 0.08,
+    "short_body_threshold": 400,
+    "short_body_penalty": 0.70,
+    "idf_min_corpus": 60,
+    "compress_ratio_good": 0.28,
+    "compress_ratio_bad": 0.52
+  },
+
+  "source_tier_scores": {
+    "S": 1.00,
+    "A": 0.75,
+    "B": 0.45,
+    "C": 0.20
+  },
+
+  "recency_tau_hours": {
+    "main": 72,
+    "news": 18,
+    "evergreen": 0
+  },
+
+  "affinity": {
+    "beta": 0.35,
+    "beta_coldstart": 0.15,
+    "coldstart_days": 14,
+    "source_w": 0.5,
+    "tag_w": 0.3,
+    "category_w": 0.2
+  },
+
+  "learning": {
+    "eta": 0.02,
+    "lookback_days": 45,
+    "guard_low_mult": 0.5,
+    "guard_high_mult": 2.0,
+    "label_click": 0.5,
+    "label_dwell": 0.2,
+    "label_favorite": 1.0,
+    "label_dismiss": -0.5,
+    "dwell_threshold_sec": 20,
+    "min_events_to_update": 25
+  },
+
+  "dedupe": {
+    "simhash_bits": 64,
+    "near_dup_hamming": 6,
+    "cluster_hamming": 12,
+    "lookback_days": 60,
+    "mmr_lambda": 0.72,
+    "shingle_n": 3
+  },
+
+  "quota": {
+    "insight_total": 12,
+    "insight_tiers": [4, 4, 4],
+    "insight_ai": 8,
+    "insight_biz": 4,
+    "evergreen_min": 1,
+    "evergreen_max": 2,
+    "explore_slots": 2,
+    "news_total": 20,
+    "news_ai": 10,
+    "news_biz": 10,
+    "same_cluster_max": 1
+  },
+
+  "windows": {
+    "_comment": "收集窗口：前一日/前三日/前一周 + 长青回溯 10 个月",
+    "fresh_hours": 24,
+    "recent_days": 3,
+    "week_days": 7,
+    "evergreen_min_days": 7,
+    "evergreen_max_days": 300
+  },
+
+  "penalties": {
+    "clickbait_mult": 0.6,
+    "pure_repost_mult": 0.6
+  },
+
+  "adetect": {
+    "hard_required": 2,
+    "hard_plus_soft": [1, 2],
+    "brand_freq_threshold": 0.03
+  },
+
+  "paywall": {
+    "truncation_ratio": 0.35,
+    "min_body_chars": 500
+  },
+
+  "server": {
+    "port": 8765,
+    "fallback_ports": [8766, 8767, 8768],
+    "host": "127.0.0.1",
+    "dwell_report_sec": 20
+  },
+
+  "fetch": {
+    "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "timeout_sec": 25,
+    "max_retries": 2,
+    "polite_delay_ms": 250,
+    "jina_prefix": "https://r.jina.ai/",
+    "jina_rpm": 20
+  },
+
+  "aihot": {
+    "base_url": "https://aihot.virxact.com",
+    "api_version": "v1",
+    "items_limit": 100,
+    "hot_topics": true,
+    "dailies": true
+  },
+
+  "wechat": {
+    "whitelist": ["数字生命卡兹克", "36氪", "虎嗅", "鸟哥笔记"],
+    "cdp_enabled": false,
+    "_comment": "cdp_enabled 默认 false。开启前 permissions.py 会展示 web-access 的账号封禁风险提示。"
+  },
+
+  "notion": {
+    "enabled": true,
+    "database_id": "",
+    "parent_page_id": ""
+  },
+
+  "output": {
+    "timezone": "Asia/Shanghai",
+    "markdown": true,
+    "html": true
+  }
+}

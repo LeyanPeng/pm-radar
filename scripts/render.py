@@ -1,0 +1,382 @@
+# -*- coding: utf-8 -*-
+"""HTML / Markdown rendering. Shared by server.py (live) and daily export.
+
+No template engine, no CDN, no build step — the page must open from disk with
+the network off.
+"""
+from __future__ import annotations
+
+import html
+import json
+import os
+from datetime import datetime, timedelta, timezone
+
+import _bootstrap  # noqa: F401
+
+import db
+from config import settings
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT_DIR = os.path.join(ROOT, "out")
+
+TIER_LABEL = {1: "第一档 · 必读", 2: "第二档 · 值得读", 3: "第三档 · 可扫读"}
+TIER_HINT = {
+    1: "摘抄可代替读全文",
+    2: "先看概括，判断要不要点开",
+    3: "扫标题与一句话即可",
+}
+
+
+def esc(s) -> str:
+    return html.escape(str(s or ""), quote=True)
+
+
+def to_bj(iso: str | None) -> str:
+    """UTC ISO -> a human Beijing-time string. Never show raw ISO to the user."""
+    if not iso:
+        return ""
+    try:
+        dt = datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return ""
+    bj = dt + timedelta(hours=8)
+    now = datetime.now(timezone.utc) + timedelta(hours=8)
+    delta = now - bj
+    if delta.total_seconds() < 3600:
+        return f"{int(delta.total_seconds() // 60)} 分钟前"
+    if delta.total_seconds() < 86400:
+        return f"{int(delta.total_seconds() // 3600)} 小时前"
+    if delta.days == 1:
+        return f"昨天 {bj:%H:%M}"
+    if delta.days < 8:
+        return f"{delta.days} 天前"
+    return f"{bj:%Y-%m-%d}"
+
+
+CSS = """
+:root{--bg:#fbfaf8;--fg:#1c1b19;--mut:#6b6862;--line:#e6e2db;--card:#fff;
+--acc:#b5501f;--acc2:#1f5f6b;--ok:#2f6b3f;--warn:#8a5a00;--chip:#f0ece5;}
+@media(prefers-color-scheme:dark){:root{--bg:#16151a;--fg:#eceae6;--mut:#9b968e;
+--line:#2c2a31;--card:#1e1d23;--acc:#e8834f;--acc2:#6fc0cf;--ok:#7fc08f;
+--warn:#d9a441;--chip:#2a2830;}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);
+font:16px/1.68 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
+a{color:inherit}
+.wrap{max-width:900px;margin:0 auto;padding:20px 18px 80px}
+header.top{position:sticky;top:0;z-index:20;background:var(--bg);
+border-bottom:1px solid var(--line);padding:12px 0;margin-bottom:18px}
+.brand{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.brand h1{font-size:19px;margin:0;letter-spacing:.02em}
+.brand .date{color:var(--mut);font-size:13px}
+nav.tabs{display:flex;gap:14px;margin-top:8px;font-size:13px;flex-wrap:wrap}
+nav.tabs a{color:var(--mut);text-decoration:none;padding-bottom:3px}
+nav.tabs a.on{color:var(--acc);border-bottom:2px solid var(--acc)}
+form.search{margin-top:10px;display:flex;gap:8px}
+form.search input{flex:1;padding:8px 11px;border:1px solid var(--line);
+border-radius:7px;background:var(--card);color:var(--fg);font-size:14px}
+form.search button{padding:8px 15px;border:1px solid var(--line);border-radius:7px;
+background:var(--card);color:var(--fg);cursor:pointer;font-size:14px}
+.perm{border:1px solid var(--warn);background:color-mix(in srgb,var(--warn) 9%,transparent);
+border-radius:9px;padding:11px 14px;margin-bottom:18px;font-size:13.5px}
+.perm h3{margin:0 0 6px;font-size:14px;color:var(--warn)}
+.perm li{margin:4px 0}
+h2.sec{font-size:15px;margin:30px 0 6px;letter-spacing:.06em;color:var(--acc2);
+text-transform:uppercase}
+.tierhead{display:flex;align-items:baseline;gap:10px;margin:22px 0 8px;
+padding-bottom:5px;border-bottom:1px solid var(--line)}
+.tierhead b{font-size:15px}
+.tierhead span{font-size:12px;color:var(--mut)}
+article.card{background:var(--card);border:1px solid var(--line);border-radius:11px;
+padding:15px 17px;margin-bottom:13px}
+article.card h3{margin:0 0 3px;font-size:17px;line-height:1.42}
+article.card h3 a{text-decoration:none}
+article.card h3 a:hover{color:var(--acc)}
+.meta{font-size:12.5px;color:var(--mut);display:flex;gap:9px;flex-wrap:wrap;
+align-items:center;margin-bottom:9px}
+.chip{background:var(--chip);border-radius:20px;padding:1px 9px;font-size:11.5px}
+.chip.ai{color:var(--acc2)}.chip.biz{color:var(--warn)}
+.chip.mp{color:#fff;background:var(--acc)}
+.chip.ex{background:transparent;border:1px dashed var(--acc)}
+.verdict{margin:0 0 10px;font-size:14.5px}
+.excerpt{border-left:3px solid var(--line);padding:2px 0 2px 13px;margin:10px 0 0;
+font-size:14px;color:var(--fg)}
+.excerpt li{margin:6px 0}
+.excerpt blockquote{margin:6px 0;padding:0;font-style:normal}
+.acts{display:flex;gap:8px;margin-top:12px;font-size:12.5px}
+.acts button{border:1px solid var(--line);background:transparent;color:var(--mut);
+border-radius:6px;padding:4px 11px;cursor:pointer;font-size:12.5px}
+.acts button:hover{border-color:var(--acc);color:var(--acc)}
+.acts button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+ol.news{list-style:none;padding:0;margin:0;counter-reset:n}
+ol.news li{counter-increment:n;padding:9px 0 9px 30px;border-bottom:1px solid var(--line);
+position:relative;font-size:14.5px}
+ol.news li::before{content:counter(n);position:absolute;left:0;top:9px;
+color:var(--mut);font-size:12px;font-variant-numeric:tabular-nums}
+ol.news li a{text-decoration:none}
+ol.news li a:hover{color:var(--acc)}
+ol.news .src{color:var(--mut);font-size:12px;margin-left:6px}
+.empty{color:var(--mut);padding:30px 0;text-align:center}
+table.w{width:100%;border-collapse:collapse;font-size:13.5px}
+table.w td,table.w th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
+.bar{height:9px;background:var(--acc);border-radius:5px;display:inline-block;
+vertical-align:middle}
+footer{margin-top:50px;padding-top:16px;border-top:1px solid var(--line);
+color:var(--mut);font-size:12px}
+"""
+
+JS = """
+(function(){
+ function post(u,b){try{fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},
+   body:JSON.stringify(b),keepalive:true});}catch(e){}}
+ // impressions: one per article per pageview
+ var seen={};
+ var io=new IntersectionObserver(function(es){es.forEach(function(e){
+   if(e.isIntersecting){var id=e.target.dataset.aid;
+     if(id&&!seen[id]){seen[id]=1;post('/api/impression',{id:+id});}}});},{threshold:.4});
+ document.querySelectorAll('[data-aid]').forEach(function(el){io.observe(el);});
+
+ document.addEventListener('click',function(ev){
+   var b=ev.target.closest('button[data-act]');if(!b)return;
+   var id=+b.closest('[data-aid]').dataset.aid, act=b.dataset.act;
+   post('/api/'+act,{id:id});
+   if(act==='fav'){b.classList.toggle('on');b.textContent=b.classList.contains('on')?'★ 已收藏':'☆ 收藏';}
+   if(act==='dismiss'){var c=b.closest('article');c.style.opacity=.35;b.textContent='已标记没用';}
+ });
+
+ // dwell: report seconds spent with the page visible
+ var start=Date.now(),acc=0;
+ document.addEventListener('visibilitychange',function(){
+   if(document.hidden){acc+=Date.now()-start;}else{start=Date.now();}});
+ window.addEventListener('pagehide',function(){
+   if(!document.hidden)acc+=Date.now()-start;
+   var s=Math.round(acc/1000);
+   if(s>=DWELL_MIN)post('/api/dwell',{seconds:s,date:DIGEST_DATE});
+ });
+})();
+"""
+
+
+def _perm_block(conn) -> str:
+    rows = conn.execute(
+        "SELECT key,title,impact,howto FROM permission_issues WHERE resolved=0"
+    ).fetchall()
+    if not rows:
+        return ""
+    items = "".join(
+        f"<li><b>{esc(r['title'])}</b><br>缺什么：{esc(r['impact'])}"
+        f"<br>怎么开：{esc(r['howto'])}</li>" for r in rows
+    )
+    return (f'<div class="perm"><h3>⚠️ {len(rows)} 项能力因权限未开启而缺失'
+            f'（不是没有内容，是没权限拿）</h3><ul>{items}</ul></div>')
+
+
+def _card(r, favs: set[int]) -> str:
+    aid = r["article_id"] if "article_id" in r.keys() else r["id"]
+    chips = []
+    if r["lane"] == "ai":
+        chips.append('<span class="chip ai">AI</span>')
+    else:
+        chips.append('<span class="chip biz">商业</span>')
+    if r["source_tier"] == "S":
+        chips.append('<span class="chip mp">公众号直通</span>')
+    if r["weight_lane"] == "evergreen":
+        chips.append('<span class="chip">长青</span>')
+    if "is_explore" in r.keys() and r["is_explore"]:
+        chips.append('<span class="chip ex">🎲 探索位</span>')
+    if r["paywalled"]:
+        note = ((r["paywall_resolution"] or "").startswith("summary_only")
+                and "仅公开摘要" or "开放渠道替代")
+        chips.append(f'<span class="chip">付费墙 · {note}</span>')
+
+    excerpt = ""
+    raw = r["excerpt"] if "excerpt" in r.keys() else ""
+    if raw:
+        try:
+            quotes = json.loads(raw)
+        except Exception:
+            quotes = [raw]
+        if isinstance(quotes, list) and quotes:
+            lis = "".join(f"<li>{esc(q)}</li>" for q in quotes)
+            excerpt = f'<ul class="excerpt">{lis}</ul>'
+
+    verdict = r["verdict"] if "verdict" in r.keys() else ""
+    if not verdict:
+        verdict = (r["raw_summary"] or "")[:180]
+
+    fav_on = " on" if aid in favs else ""
+    fav_txt = "★ 已收藏" if aid in favs else "☆ 收藏"
+    title = (r["headline"] if "headline" in r.keys() and r["headline"]
+             else r["title"])
+
+    return f"""<article class="card" data-aid="{aid}">
+<h3><a href="/go/{aid}" target="_blank" rel="noopener">{esc(title)}</a></h3>
+<div class="meta">{''.join(chips)}<span>{esc(r['source'])}</span>
+<span>{esc(to_bj(r['published_at']))}</span></div>
+<p class="verdict">{esc(verdict)}</p>
+{excerpt}
+<div class="acts">
+<button data-act="fav" class="{fav_on.strip()}">{fav_txt}</button>
+<button data-act="dismiss">✕ 没用</button>
+</div></article>"""
+
+
+def page(conn, *, title: str, body: str, date: str, active: str = "today") -> str:
+    cfg = settings()
+    tabs = [("today", "/", "今日"), ("fav", "/fav", "收藏夹"),
+            ("weights", "/weights", "权重面板"), ("archive", "/archive", "历史")]
+    nav = "".join(
+        f'<a href="{u}" class="{"on" if k == active else ""}">{t}</a>'
+        for k, u, t in tabs)
+    return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{esc(title)}</title><style>{CSS}</style></head><body><div class="wrap">
+<header class="top"><div class="brand"><h1>PM Radar</h1>
+<span class="date">{esc(date)}</span></div>
+<nav class="tabs">{nav}</nav>
+<form class="search" action="/search" method="get">
+<input name="q" placeholder="搜索全部历史文章（标题 / 摘要 / 正文 / 信源）" autocomplete="off">
+<button>搜索</button></form></header>
+{body}
+<footer>PM Radar · 面向 AI 产品经理的每日筛选 · 点击与收藏会持续调整推荐权重
+（<a href="/weights">看它学到了什么</a>）</footer>
+</div>
+<script>const DWELL_MIN={cfg['server']['dwell_report_sec']},DIGEST_DATE="{esc(date)}";
+{JS}</script></body></html>"""
+
+
+def digest_body(conn, date: str, favs: set[int]) -> str:
+    ins = conn.execute(
+        """SELECT d.article_id, d.tier, d.headline, d.verdict, d.excerpt,
+                  d.is_explore, a.title, a.source, a.source_tier, a.lane,
+                  a.weight_lane, a.published_at, a.paywalled,
+                  a.paywall_resolution, a.raw_summary
+             FROM digests d JOIN articles a ON a.id=d.article_id
+            WHERE d.date=? AND d.module='insight'
+            ORDER BY d.tier, d.position""", (date,)).fetchall()
+    news = conn.execute(
+        """SELECT d.article_id, d.headline, d.verdict, a.title, a.source,
+                  a.lane, a.published_at
+             FROM digests d JOIN articles a ON a.id=d.article_id
+            WHERE d.date=? AND d.module='news'
+            ORDER BY d.position""", (date,)).fetchall()
+
+    if not ins and not news:
+        return (_perm_block(conn) +
+                '<p class="empty">今天还没有生成简报。<br>'
+                '抓取与打分由计划任务在 07:40 完成，摘要由 Claude 在 08:00 写。</p>')
+
+    out = [_perm_block(conn)]
+    if ins:
+        out.append('<h2 class="sec">行业洞见</h2>')
+        cur = None
+        for r in ins:
+            if r["tier"] != cur:
+                cur = r["tier"]
+                out.append(f'<div class="tierhead"><b>{TIER_LABEL.get(cur, "")}</b>'
+                           f'<span>{TIER_HINT.get(cur, "")}</span></div>')
+            out.append(_card(r, favs))
+    if news:
+        out.append('<h2 class="sec">新闻</h2><ol class="news">')
+        for r in news:
+            txt = r["verdict"] or r["headline"] or r["title"]
+            out.append(f'<li data-aid="{r["article_id"]}">'
+                       f'<a href="/go/{r["article_id"]}" target="_blank" '
+                       f'rel="noopener">{esc(txt)}</a>'
+                       f'<span class="src">{esc(r["source"])} · '
+                       f'{esc(to_bj(r["published_at"]))}</span></li>')
+        out.append("</ol>")
+    return "".join(out)
+
+
+# ---------------------------------------------------------------------------
+# file export
+# ---------------------------------------------------------------------------
+
+def markdown(conn, date: str) -> str:
+    ins = conn.execute(
+        """SELECT d.tier, d.headline, d.verdict, d.excerpt, d.is_explore,
+                  a.title, a.source, a.url_canonical, a.lane, a.weight_lane,
+                  a.paywalled, a.paywall_resolution, a.published_at
+             FROM digests d JOIN articles a ON a.id=d.article_id
+            WHERE d.date=? AND d.module='insight' ORDER BY d.tier, d.position""",
+        (date,)).fetchall()
+    news = conn.execute(
+        """SELECT d.verdict, d.headline, a.title, a.source, a.url_canonical,
+                  a.lane, a.published_at
+             FROM digests d JOIN articles a ON a.id=d.article_id
+            WHERE d.date=? AND d.module='news' ORDER BY d.position""",
+        (date,)).fetchall()
+
+    L = [f"# PM Radar · {date}", ""]
+    rows = conn.execute(
+        "SELECT title, impact, howto FROM permission_issues WHERE resolved=0"
+    ).fetchall()
+    if rows:
+        L += ["> ⚠️ **本次未获取的内容 · 需要你开启权限**"]
+        for r in rows:
+            L.append(f"> - **{r['title']}** — 缺：{r['impact']}；开启方式：{r['howto']}")
+        L.append("")
+
+    if ins:
+        L += ["## 行业洞见", ""]
+        cur = None
+        n = 0
+        for r in ins:
+            if r["tier"] != cur:
+                cur = r["tier"]
+                L += [f"### {TIER_LABEL.get(cur,'')} — {TIER_HINT.get(cur,'')}", ""]
+            n += 1
+            tags = ["AI" if r["lane"] == "ai" else "商业"]
+            if r["weight_lane"] == "evergreen":
+                tags.append("长青")
+            if r["is_explore"]:
+                tags.append("🎲探索位")
+            if r["paywalled"]:
+                tags.append("付费墙"
+                            + ("·仅摘要" if (r["paywall_resolution"] or "")
+                               .startswith("summary_only") else "·开放替代"))
+            L.append(f"**{n}. {r['headline'] or r['title']}**  "
+                     f"`{' / '.join(tags)}` — {r['source']}")
+            L.append("")
+            if r["verdict"]:
+                L += [r["verdict"], ""]
+            if r["excerpt"]:
+                try:
+                    for q in json.loads(r["excerpt"]):
+                        L.append(f"> {q}")
+                except Exception:
+                    L.append(f"> {r['excerpt']}")
+                L.append("")
+            L += [f"原文：{r['url_canonical']}", ""]
+
+    if news:
+        L += ["## 新闻", ""]
+        for i, r in enumerate(news, 1):
+            L.append(f"{i}. {r['verdict'] or r['headline'] or r['title']} "
+                     f"— {r['source']}  \n   {r['url_canonical']}")
+        L.append("")
+    return "\n".join(L)
+
+
+def export(conn, date: str) -> dict:
+    os.makedirs(OUT_DIR, exist_ok=True)
+    favs = {r["article_id"] for r in conn.execute(
+        "SELECT DISTINCT article_id FROM events WHERE type='favorite'")}
+    html_path = os.path.join(OUT_DIR, f"{date}.html")
+    md_path = os.path.join(OUT_DIR, f"{date}.md")
+    with open(html_path, "w", encoding="utf-8") as f:
+        f.write(page(conn, title=f"PM Radar · {date}",
+                     body=digest_body(conn, date, favs), date=date))
+    with open(md_path, "w", encoding="utf-8") as f:
+        f.write(markdown(conn, date))
+    return {"html": html_path, "md": md_path}
+
+
+if __name__ == "__main__":
+    import sys
+    d = sys.argv[1] if len(sys.argv) > 1 else (
+        datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%Y-%m-%d")
+    c = db.connect()
+    db.init(c)
+    print(export(c, d))
