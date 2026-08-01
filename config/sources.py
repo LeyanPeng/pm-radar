@@ -74,6 +74,32 @@ SOURCES: list[Source] = [
         needs_permission="wechat_cdp", extra={"account": "鸟哥笔记"},
     ),
 
+    # -- S: 公众号镜像路径（默认开启，优先于 CDP）-------------------------------
+    # 双路的第一路。RSSHub 镜像把 36氪/虎嗅 的推荐位内容以 RSS 交付，正文完整，
+    # 不需要浏览器、不需要登录态、没有封号风险，所以永远先走这里，CDP 只是兜底。
+    # 实测 2026-08-01：
+    #   rsshub.rssforever.com/36kr/hot-list  → 200，134KB
+    #   rsshub.rssforever.com/huxiu/article  → 200，343KB
+    #   rsshub.app/*                          → 403（Cloudflare）
+    #   */wechat/ce/*                         → 503（公众号通道整体不可用）
+    # 镜像挂了不静默跳过：collect.py 会把它记进权限清单并提示可开 CDP 兜底。
+    Source(
+        key="36kr_hot", name="36氪·热榜（RSSHub 镜像）", tier="S",
+        adapter="rss", url="https://rsshub.rssforever.com/36kr/hot-list",
+        lane_hint="biz", homepage="https://www.36kr.com/hot-list/catalog",
+        needs_permission="rsshub_mirror",
+        extra={"account": "36氪", "mirror_of": "wechat", "fallback_cdp": "mp_36kr"},
+        notes="公众号双路第一路。失败时降级到 36kr RSS + aihot，并写入权限清单",
+    ),
+    Source(
+        key="huxiu_mirror", name="虎嗅·文章流（RSSHub 镜像）", tier="S",
+        adapter="rss", url="https://rsshub.rssforever.com/huxiu/article",
+        lane_hint="biz", homepage="https://www.huxiu.com/article/",
+        needs_permission="rsshub_mirror",
+        extra={"account": "虎嗅", "mirror_of": "wechat", "fallback_cdp": "mp_huxiu"},
+        notes="补上 huxiu RSS 仅 8 条的窗口，且不受 /article/ 的阿里云 WAF 影响",
+    ),
+
     # -- A: 用户指定信源 · 中文 -------------------------------------------------
     Source(
         key="36kr", name="36氪", tier="A", adapter="rss",

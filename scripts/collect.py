@@ -502,6 +502,33 @@ def run(*, only: list[str] | None = None, dry_run: bool = False,
             for e in errors[:3]:
                 print(f"       ↳ {e}")
 
+    # Mirror sources are the first of the two 公众号 routes. When a mirror is
+    # down the content does not simply vanish from the digest without a word —
+    # we say so, name what is missing, and point at the CDP fallback (which
+    # stays off until the user accepts the account-ban risk).
+    mirror_rows = [p for p in per_source
+                   if (sources.BY_KEY.get(p["key"]) or
+                       sources.Source("", "", "C", "", "")).needs_permission
+                   == "rsshub_mirror"]
+    dead = [p for p in mirror_rows if p["n"] == 0]
+    if dead and not dry_run:
+        accounts = "、".join(
+            sources.BY_KEY[p["key"]].extra.get("account", p["name"]) for p in dead)
+        db.record_permission_issue(
+            conn, "rsshub_mirror",
+            f"公众号镜像抓取失败（{len(dead)}/{len(mirror_rows)} 个源）",
+            f"缺少：{accounts} 的公众号推荐位文章。"
+            f"错误：{'; '.join(e for p in dead for e in p['errors'])[:200]}",
+            "镜像通常是临时故障，先重跑 python scripts/collect.py --only "
+            + ",".join(p["key"] for p in dead)
+            + "。持续失败可开第二路（CDP 真实浏览器），代价是微信账号封禁风险："
+              "python scripts/permissions.py --enable-wechat-cdp",
+        )
+        print(f"  ⚠️  {len(dead)} 个公众号镜像失败，已降级并记入权限清单："
+              f"{accounts}")
+    elif mirror_rows and not dry_run:
+        db.clear_permission_issue(conn, "rsshub_mirror")
+
     # CDP sources: report as a permission gap, never as silent absence.
     cdp_srcs = [s for s in sources.SOURCES
                 if s.adapter == "cdp" and not (include_cdp and s.enabled)]
