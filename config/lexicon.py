@@ -272,6 +272,65 @@ TIMELINESS_ANCHORS = [
 
 
 # ===========================================================================
+# 8b. 笼统页识别（score.py 硬剔除）
+# ===========================================================================
+# 用户原话："包含很多网站上的笼统文章（广告或介绍网页、基础概念），没有筛选
+# 最新更新、最有价值的文章"。典型样本：
+#   airtable.com/articles/what-is-product-management —— 常驻 SEO 落地页，
+#   没有发布日期、没有具体数字、没有时间指代，却因为版面权重排到第一档第一位。
+#
+# 关键：URL 命中只是**嫌疑**，不是判决。语料里 38 篇 URL 含 guide/what-is，
+# 其中 Simon Willison《An opinionated guide to using AI》、Aakash Gupta
+# 《PM guide to AI design》、Product Compass《Claude Code guide》都是真干货。
+# 所以 URL 必须叠加「标题是纯品类词」或「正文既无时间指代又无具体数字」
+# 才构成剔除，见 score.py:generic_page。
+
+# 强 URL：这些路径本身就是判决。没人把一篇当天的深度分析发在
+# /what-is-xxx 或 /glossary 下面 —— 那是 SEO 常驻落地页的地址。
+GENERIC_URL_STRONG = [
+    r"/glossary\b", r"/wiki/", r"/definitions?/", r"/pricing/?$",
+    r"/about(-us)?/?$", r"/academy/", r"/101/?$", r"/basics/?$",
+]
+
+# 中等 URL：/what-is-xxx 大多数时候是词条页，但也有例外 ——
+# Product School《What Is an AI Builder? The New Role Reshaping How Products
+# Get Built》住在 /what-is-an-ai-builder 下，却是一篇角色趋势文章。
+# 判据：标题除了"定义"之外还带不带主张。带，就是文章；不带，就是词条。
+GENERIC_URL_MEDIUM = [
+    r"/what-is[-/]", r"/what-are[-/]", r"/product-fundamentals/",
+]
+
+# 弱 URL：只是嫌疑。Simon Willison《An opinionated guide to using AI》、
+# Product Compass《Claude Code for Beginners: A Complete Guide》都住在这类路径下，
+# 而它们是真干货。必须再叠加「标题是纯品类词」或「无时间指代且无具体数字」。
+GENERIC_URL_WEAK = [
+    r"ultimate-guide", r"complete-guide", r"definitive-guide",
+    r"beginners?-guide", r"/templates?/?$", r"/resources?/?$",
+]
+
+# 标题整体就是一个品类名词（可带 what is / 是什么 之类的壳），
+# 说明它讲的是概念本身，不是某件正在发生的事。
+# 刻意不收「详解 / 概念」：《Codex超级应用七项核心能力详解》是真文章，
+# 收了就是误杀 —— 那两个词修饰的是具体对象，不是品类。
+GENERIC_TITLE_PATTERNS = [
+    r"^what\s+(is|are)\s+[\w\s\-/&]{2,42}\?",
+    r"^(the\s+)?(ultimate|complete|definitive|beginner'?s?|essential)\s+guide\s+to\s+[\w\s\-/&]{2,42}$",
+    r"^[\w\s\-/&]{2,42}\s+(101|basics|fundamentals|definition)$",
+    r"^[一-鿿]{2,14}(是什么|入门指南|扫盲|基础知识)$",
+    r"^(什么是|一文读懂|一文看懂|带你了解)[一-鿿\w]{2,24}$",
+]
+
+# 具体数字：出现「实打实的事实」的最低证据。百分比、金额、年份、版本号、
+# 倍数、榜位。纯概念页几乎不会写这些。
+CONCRETE_NUMBER_PATTERNS = [
+    r"\d+(\.\d+)?\s?%", r"[$￥€£]\s?\d", r"\b(19|20)\d{2}\b",
+    r"\d+(\.\d+)?\s?(亿|万|千万|百万|billion|million|bn|k\b)",
+    r"\bv?\d+\.\d+\b", r"\d+(\.\d+)?\s?(倍|x\b)", r"第\s?\d+",
+    r"\d+\s?(月|日|年)", r"\d+\s?(ms|s|分钟|小时|天|周|个月)",
+]
+
+
+# ===========================================================================
 # 9. 付费墙提示（paywall.py）
 # ===========================================================================
 

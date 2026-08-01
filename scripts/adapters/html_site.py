@@ -372,22 +372,109 @@ def _strip_boilerplate(paras: list[str]) -> list[str]:
     return [p for p in paras if not any(rx.search(p) for rx in _BOILERPLATE_RES)]
 
 
+_TIME_TAG_RE = re.compile(r'<time\b[^>]*\bdatetime=["\']([^"\']{8,40})["\']', re.I)
+_JSON_DATE_RE = re.compile(
+    r'"(?:datePublished|publishedAt|publishTime|publish_time|created_at)"\s*:\s*'
+    r'"([^"]{8,40})"', re.I)
+_LOOSE_DATE_RE = re.compile(r"(20\d\d)[-/年](\d{1,2})[-/月](\d{1,2})")
+_SCRIPT_STYLE_RE = re.compile(r"(?is)<(script|style)\b.*?</\1>")
+# 鸟哥笔记 puts the date in <span class="writeTime3">2026-04-21 09:28:00</span>
+# while a <script> higher up the page contains new Date('2020/08/15 00:00:00').
+# A blind first-match scan takes the JavaScript literal and back-dates every
+# article by six years, which is worse than having no date at all — a wrong
+# date passes the gate silently. Class-hinted elements are checked first.
+_CLASS_DATE_RE = re.compile(
+    r'(?is)<[a-z]+\b[^>]*\b(?:class|id)=["\'][^"\']*'
+    r'(?:writetime|publish|posted|postdate|post-date|pubdate|entry-date|'
+    r'article-?date|articleinf|time)[^"\']*["\'][^>]*>(.{0,60}?)<')
+# ProductPlan prints "Published" then a plain "June 11, 2026" with no <time> tag
+# and no structured data anywhere on the page.
+_MONTHS = {m: i for i, m in enumerate(
+    ["january", "february", "march", "april", "may", "june", "july", "august",
+     "september", "october", "november", "december"], start=1)}
+_LONG_DATE_RE = re.compile(
+    r"\b(" + "|".join(_MONTHS) + r")[a-z]*\.?\s+(\d{1,2}),?\s+(20\d\d)\b", re.I)
+
+
+def _sane(iso: str | None) -> str | None:
+    """Reject dates a page cannot legitimately carry.
+
+    Footers are full of 2015 copyright lines and 2030 event promos; a single
+    bad parse puts a permanent 0 分钟前 item at the top of 必读.
+    """
+    if not iso or not (len(iso) >= 10 and iso[:2] == "20"):
+        return None
+    return iso if "2018-01-01" <= iso[:10] <= "2030-12-31" else None
+
+
+def find_published(text: str) -> str | None:
+    """Dig a publication date out of a page that has no date meta tag.
+
+    Verified 2026-08-01 — of the six HTML sources that were emitting no date at
+    all, five carry one: Productboard and IGotAnOffer in JSON-LD (which the old
+    code only read when the same node also had a long articleBody, so it never
+    fired), Product School and Airtable as a bare literal, 鸟哥笔记 as
+    2026/07/29. Those five accounted for 93 of 116 date-less candidates, all of
+    which the 时效闸门 was throwing away.
+    """
+    metas = _metas(text)
+    for k in ("article:published_time", "article:modified_time", "datepublished",
+              "pubdate", "date", "og:published_time", "citation_date",
+              "sailthru.date", "parsely-pub-date"):
+        got = _sane(parse_date(metas.get(k) or ""))
+        if got:
+            return got
+
+    for node in _iter_jsonld(text):
+        for k in ("datePublished", "dateCreated", "uploadDate", "dateModified"):
+            got = _sane(parse_date(str(node.get(k) or "")))
+            if got:
+                return got
+
+    for m in _TIME_TAG_RE.findall(text or "")[:5]:
+        got = _sane(parse_date(m))
+        if got:
+            return got
+
+    for m in _JSON_DATE_RE.findall(text or "")[:5]:
+        got = _sane(parse_date(m))
+        if got:
+            return got
+
+    # Script/style bodies are full of date literals that are not publication
+    # dates; drop them before any free-text scanning.
+    plain = _SCRIPT_STYLE_RE.sub(" ", text or "")
+
+    for chunk in _CLASS_DATE_RE.findall(plain)[:10]:
+        got = _date_in(chunk)
+        if got:
+            return got
+    return _date_in(plain)
+
+
+def _date_in(chunk: str) -> str | None:
+    m = _LOOSE_DATE_RE.search(chunk)
+    if m:
+        y, mo, d = m.groups()
+        return _sane(f"{y}-{int(mo):02d}-{int(d):02d}T00:00:00Z")
+    m = _LONG_DATE_RE.search(chunk)
+    if m:
+        mon, d, y = m.groups()
+        return _sane(f"{y}-{_MONTHS[mon.lower()]:02d}-{int(d):02d}T00:00:00Z")
+    return None
+
+
 def extract_body(text: str) -> tuple[str, str, str | None]:
     """Return (body_text, summary, published_at) from an article page."""
     metas = _metas(text)
     summary = strip_html(metas.get("og:description") or metas.get("description") or "")
-    published = parse_date(
-        metas.get("article:published_time") or metas.get("datepublished")
-        or metas.get("pubdate") or metas.get("date") or ""
-    )
+    published = find_published(text)
 
     # JSON-LD articleBody is the cleanest source when present.
     for node in _iter_jsonld(text):
         ab = node.get("articleBody")
         if isinstance(ab, str) and len(ab) > 400:
-            return strip_html(ab), summary, published or parse_date(
-                str(node.get("datePublished") or "")
-            )
+            return strip_html(ab), summary, published
 
     # Otherwise take the densest <article>/<main> region by paragraph text.
     best = ""

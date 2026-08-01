@@ -1,0 +1,64 @@
+你是执行者，这份文档是唯一任务来源。中途没人可问，拿不准的写进 BLOCKED.md，跳过做别的，最后随交付提交。断了或换会话：先读 PROGRESS.md 接着做，别重做；每做完一项立刻更新。
+这活为什么干：PM Radar 每天的简报现在不能用——12 篇洞见里 10 篇没摘要、3 篇标题还是英文、第一档第一位是一篇没有日期的概念介绍页，20 条新闻全是光秃秃的标题。干完之后用户早上打开能按「昨日/近三日/本周」扫读，每条都有中文标题、2-3 句值不值得看、以及能在原文 Ctrl+F 找到的摘抄。
+打架时的让步顺序：摘抄真实 > 时效正确 > 覆盖全 > 跑得快。
+「只允许/不许」违反算失败；「建议」有更好的路就走，在 PROGRESS.md 记一句为什么。
+
+## 我替领导拍的板
+- 公众号双路：先 RSSHub 镜像，失败才 CDP｜错了代价：CDP 有微信封号风险
+- 时间分「昨日新增/近三日/本周」三板块，板块内再分三档｜错了代价：空板块要显示「今日无新增」而非隐藏
+- 无发布日期一律不进简报，仍入库可搜｜错了代价：漏掉少数优质无日期长文
+- Notion 两个库：每日简报 + 收藏库，relation 关联｜错了代价：结构定错要重建
+- 摘抄：一档 5-6 条、二档 3-4、三档 2-3，每条 30-120 字｜错了代价：太短代替不了读全文
+- 新闻概括 2-3 句：发生了什么 + 背景 + 对 AI 产品经理的意义｜错了代价：写成一句等于没改
+
+## 你的一亩三分地
+只允许改：config/、scripts/collect.py、score.py、render.py、learn.py、adapters/、C:\Users\22300\.claude\skills\pm-radar\SKILL.md；可新建 scripts/notion_sync.py、scripts/qa_digest.py。其余只读。
+判卷标准碰都不许碰：qa_length_bias.py、textquality.py、learn.py 的 simulate()。
+最诱人的顺手活写进 BLOCKED.md 不许动：重构 textquality.py、加 requirements.txt、装任何第三方库（零依赖是硬约束）。
+收不回的操作（删 pmradar.db、删 published 表、schtasks /Delete）停下写 BLOCKED.md。
+
+## 背景数字（2026-07-31 实测）
+洞见 12 篇：前1日 0、前3日 9、超1周 2、无日期 1；有概括 2/12、有摘抄 2/12；新闻有概括 0/20；英文未译 3/12。
+全库 1620 篇，110 篇无 published_at。source_tier='S' 仅 7 篇。affinity 表 0 条（source_w=0.5 已在 score.py:article_affinity，但无数据不生效）。notion.database_id 为空。
+公众号实测：https://rsshub.rssforever.com/36kr/hot-list → 200，8 条，正文 7-11K 字；/huxiu/article → 200，320KB；rsshub.app → 403 Cloudflare；/wechat/ce/ → 503。卡兹克已由 aihot 收 9 篇，无需另抓。
+
+## 任务 0
+cd C:\Users\22300\pm-radar && python scripts/db.py && python scripts/permissions.py --check && python scripts/qa_length_bias.py
+核对上面数字。命令不存在或检查空转当场记 BLOCKED.md。对不上就停，证据写 BLOCKED.md 最上面，只做不受影响的部分。核对无误后把「目标／顺序／最大风险」≤10 行写进 PROGRESS.md 再动工。
+
+## 任务 1 时效闸门（先做，后面全依赖）
+无 published_at 的候选在 score.py:allocate 里直接剔除；新增时间桶 d1(<24h)/d3(24-72h)/d7(72h-7d)，长青板块除外。
+验收：python scripts/score.py --run --explain 每条须显示时间桶；再跑 python scripts/qa_digest.py --check-dates 断言零缺日期。
+反向验证：把某条 published_at 置 NULL，重跑贴出它被剔除的输出，还原后贴全绿。
+
+## 任务 2 笼统页过滤
+config/lexicon.py 加 GENERIC_PAGE_PATTERNS（URL 含 what-is/glossary/guide/pricing/about、标题为纯品类词、正文无时间指代且无具体数字），在 score.py 硬剔除。
+验收：python scripts/score.py --run --explain 输出不得含 airtable.com/articles/what-is-product-management；python scripts/qa_digest.py --check-generic 打印剔除原因，人工抽查零误杀。
+
+## 任务 3 三段式补齐（最重要）
+洞见 12/12 要中文标题+概括+摘抄，新闻 20/20 要 2-3 句概括。英文源翻成中文，原标题放括号。
+死规矩：摘抄必须原文直接引用，删节用 […]，不许改写、不许引入原文没有的信息，否则算失败。改 SKILL.md 写成执行清单，render.py 加缺失检测。
+验收：python scripts/qa_digest.py --check-complete 须输出 insights_verdict=12/12、insights_excerpt=12/12、news_verdict=20/20、english_untranslated=0，任一不达标退出码非 0。
+反向验证：删一条 verdict 证明变红，还原后贴全绿。
+
+## 任务 4 公众号双路
+config/sources.py 加镜像源 36kr/hot-list、huxiu/article，tier="S"。CDP 路径可开关默认关，开启前原样展示 web-access 封号风险提示。镜像失败必须降级并写进权限清单，不许静默跳过。
+验收：python scripts/collect.py --dry-run --only 36kr_hot,huxiu_mirror -v 两源均 >0 条。
+
+## 任务 5 Notion 双库
+新建 scripts/notion_sync.py 生成 payload。两个库：「PM Radar 每日简报」字段 标题/日期/时间桶/模块/档位/领域/信源/概括/摘抄/原文链接/评分；「PM Radar 收藏库」字段 标题/收藏时间/信源/我的笔记/关联简报(relation)。id 写回 settings.json 的 notion.database_id 与 notion.favorites_database_id。
+验收：python scripts/permissions.py --list 不再出现「Notion 同步未配置数据库」。
+
+## 任务 6 信源进偏好学习
+learn.py 加 --seed-from-digests 用历史曝光初始化 affinity；/weights 页单独分区展示信源亲和度 Top5/Bottom5。
+验收：python scripts/learn.py --run --force 后 python scripts/qa_digest.py --check-affinity 断言 kind='source' 记录数 >0。
+
+## 考场纪律
+不许改松验收断言、不许 || true、不许调低 qa_digest.py 阈值、不许删测试、不许用 mock 顶替真实抓取、不许给检查加 skip。不许新增第三方依赖，必须加的写 BLOCKED.md。
+同一条验收连败 3 次换下一项；结果比开工差就回滚如实报告——「没做成但说清了」合格，「做了但更糟」不合格。每完成一个任务 git commit 一次。
+
+## 年终述职就看这两条
+1. python scripts/daily.py --skip-guard 跑完后 python scripts/qa_digest.py --check-all 全绿：洞见 12/12 三段式齐、新闻 20/20 有概括、英文未译 0、无日期 0、三个时间桶都有标注。
+2. python scripts/qa_length_bias.py 的 Pearson r 不高于 0.34，且 python scripts/learn.py --simulate --days 21 四项验收仍全绿——证明这轮没破坏已有的深度引擎与学习护栏。
+每条都要在对话里贴实际命令输出（含反向验证的红→绿证据），只说做完了不算。BLOCKED.md 随交付提交，空的也写「无」。
+止损：或已跑满 12 轮——满轮即停，如实汇报卡在哪、还差什么。

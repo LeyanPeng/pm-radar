@@ -26,6 +26,34 @@ TIER_HINT = {
     3: "扫标题与一句话即可",
 }
 
+# 时间板块。空板块要显示「今日无新增」而不是隐藏 —— 隐藏会让人以为
+# 系统漏抓了，显示空态才说明「确实没有」。
+BUCKET_SECTIONS = [
+    ("d1", "昨日新增", "过去 24 小时"),
+    ("d3", "近三日", "24–72 小时"),
+    ("d7", "本周", "3–7 天"),
+    ("evergreen", "长青", "一周以上，仍然值得读"),
+]
+BUCKET_EMPTY = {"d1": "今日无新增", "d3": "近三日无新增",
+                "d7": "本周其余时间无新增", "evergreen": "本次没有长青回捞"}
+
+
+def bucket_of(published_at: str | None, weight_lane: str | None) -> str | None:
+    """Which time section an item belongs to. Mirrors score.time_bucket, but
+    computed at render time so the page can never show a stale bucket."""
+    if weight_lane == "evergreen":
+        return "evergreen"
+    try:
+        import score
+        from config import settings as _s
+        dt = score.parse_dt(published_at)
+        if not dt:
+            return None
+        age = (datetime.now(timezone.utc) - dt).total_seconds() / 86400
+        return score.time_bucket(age, _s())[0]
+    except Exception:
+        return None
+
 
 def esc(s) -> str:
     return html.escape(str(s or ""), quote=True)
@@ -117,6 +145,14 @@ ol.news li a{text-decoration:none}
 ol.news li a:hover{color:var(--acc)}
 ol.news .src{color:var(--mut);font-size:12px;margin-left:6px}
 .empty{color:var(--mut);padding:30px 0;text-align:center}
+.bucket{display:flex;align-items:baseline;gap:10px;margin:34px 0 4px;
+padding:7px 0 6px;border-top:2px solid var(--acc)}
+.bucket b{font-size:16px;color:var(--acc)}
+.bucket span{font-size:12px;color:var(--mut)}
+.bucket .n{margin-left:auto;font-variant-numeric:tabular-nums}
+.noitem{color:var(--mut);font-size:13.5px;padding:10px 0 4px;font-style:italic}
+.missing{color:var(--warn);font-size:13px;margin:8px 0 0}
+ol.news li .nv{display:block;color:var(--fg);font-size:14px;margin-top:4px}
 table.w{width:100%;border-collapse:collapse;font-size:13.5px}
 table.w td,table.w th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
 .bar{height:9px;background:var(--acc);border-radius:5px;display:inline-block;
@@ -199,10 +235,19 @@ def _card(r, favs: set[int]) -> str:
         if isinstance(quotes, list) and quotes:
             lis = "".join(f"<li>{esc(q)}</li>" for q in quotes)
             excerpt = f'<ul class="excerpt">{lis}</ul>'
+    else:
+        # Missing content is shown, never papered over: a card that silently
+        # falls back to the RSS blurb reads as finished work and the gap never
+        # gets fixed.
+        excerpt = ('<p class="missing">摘抄缺失 —— 本条尚未生成「重要内容摘抄」，'
+                   '请跑 <code>python scripts/qa_digest.py --check-complete</code></p>')
 
     verdict = r["verdict"] if "verdict" in r.keys() else ""
     if not verdict:
-        verdict = (r["raw_summary"] or "")[:180]
+        verdict = ('<span class="missing">概括缺失 —— 下面是原文摘要，不是本产品的判断：</span> '
+                   + esc((r["raw_summary"] or "")[:180]))
+    else:
+        verdict = esc(verdict)
 
     fav_on = " on" if aid in favs else ""
     fav_txt = "★ 已收藏" if aid in favs else "☆ 收藏"
@@ -213,7 +258,7 @@ def _card(r, favs: set[int]) -> str:
 <h3><a href="/go/{aid}" target="_blank" rel="noopener">{esc(title)}</a></h3>
 <div class="meta">{''.join(chips)}<span>{esc(r['source'])}</span>
 <span>{esc(to_bj(r['published_at']))}</span></div>
-<p class="verdict">{esc(verdict)}</p>
+<p class="verdict">{verdict}</p>
 {excerpt}
 <div class="acts">
 <button data-act="fav" class="{fav_on.strip()}">{fav_txt}</button>
@@ -247,9 +292,9 @@ def page(conn, *, title: str, body: str, date: str, active: str = "today") -> st
 
 def digest_body(conn, date: str, favs: set[int]) -> str:
     ins = conn.execute(
-        """SELECT d.article_id, d.tier, d.headline, d.verdict, d.excerpt,
-                  d.is_explore, a.title, a.source, a.source_tier, a.lane,
-                  a.weight_lane, a.published_at, a.paywalled,
+        """SELECT d.article_id, d.tier, d.position, d.headline, d.verdict,
+                  d.excerpt, d.is_explore, a.title, a.source, a.source_tier,
+                  a.lane, a.weight_lane, a.published_at, a.paywalled,
                   a.paywall_resolution, a.raw_summary
              FROM digests d JOIN articles a ON a.id=d.article_id
             WHERE d.date=? AND d.module='insight'
@@ -269,22 +314,37 @@ def digest_body(conn, date: str, favs: set[int]) -> str:
     out = [_perm_block(conn)]
     if ins:
         out.append('<h2 class="sec">行业洞见</h2>')
-        cur = None
+        grouped: dict[str, list] = {}
         for r in ins:
-            if r["tier"] != cur:
-                cur = r["tier"]
-                out.append(f'<div class="tierhead"><b>{TIER_LABEL.get(cur, "")}</b>'
-                           f'<span>{TIER_HINT.get(cur, "")}</span></div>')
-            out.append(_card(r, favs))
+            grouped.setdefault(
+                bucket_of(r["published_at"], r["weight_lane"]) or "d7", []).append(r)
+        for key, label, hint in BUCKET_SECTIONS:
+            items = grouped.get(key, [])
+            out.append(f'<div class="bucket"><b>{label}</b><span>{hint}</span>'
+                       f'<span class="n">{len(items)} 篇</span></div>')
+            if not items:
+                out.append(f'<p class="noitem">{BUCKET_EMPTY[key]}</p>')
+                continue
+            cur = None
+            for r in sorted(items, key=lambda x: (x["tier"] or 3, x["position"])):
+                if r["tier"] != cur:
+                    cur = r["tier"]
+                    out.append(f'<div class="tierhead"><b>{TIER_LABEL.get(cur, "")}</b>'
+                               f'<span>{TIER_HINT.get(cur, "")}</span></div>')
+                out.append(_card(r, favs))
     if news:
         out.append('<h2 class="sec">新闻</h2><ol class="news">')
         for r in news:
-            txt = r["verdict"] or r["headline"] or r["title"]
+            title = r["headline"] or r["title"]
+            body = (esc(r["verdict"]) if r["verdict"] else
+                    '<span class="missing">概括缺失 —— 只有标题，'
+                    '尚未写「发生了什么 + 背景 + 对 AI PM 的意义」</span>')
             out.append(f'<li data-aid="{r["article_id"]}">'
                        f'<a href="/go/{r["article_id"]}" target="_blank" '
-                       f'rel="noopener">{esc(txt)}</a>'
+                       f'rel="noopener">{esc(title)}</a>'
                        f'<span class="src">{esc(r["source"])} · '
-                       f'{esc(to_bj(r["published_at"]))}</span></li>')
+                       f'{esc(to_bj(r["published_at"]))}</span>'
+                       f'<span class="nv">{body}</span></li>')
         out.append("</ol>")
     return "".join(out)
 
@@ -295,9 +355,10 @@ def digest_body(conn, date: str, favs: set[int]) -> str:
 
 def markdown(conn, date: str) -> str:
     ins = conn.execute(
-        """SELECT d.tier, d.headline, d.verdict, d.excerpt, d.is_explore,
-                  a.title, a.source, a.url_canonical, a.lane, a.weight_lane,
-                  a.paywalled, a.paywall_resolution, a.published_at
+        """SELECT d.tier, d.position, d.headline, d.verdict, d.excerpt,
+                  d.is_explore, a.title, a.source, a.url_canonical, a.lane,
+                  a.weight_lane, a.paywalled, a.paywall_resolution,
+                  a.published_at
              FROM digests d JOIN articles a ON a.id=d.article_id
             WHERE d.date=? AND d.module='insight' ORDER BY d.tier, d.position""",
         (date,)).fetchall()
@@ -320,42 +381,54 @@ def markdown(conn, date: str) -> str:
 
     if ins:
         L += ["## 行业洞见", ""]
-        cur = None
-        n = 0
+        grouped: dict[str, list] = {}
         for r in ins:
-            if r["tier"] != cur:
-                cur = r["tier"]
-                L += [f"### {TIER_LABEL.get(cur,'')} — {TIER_HINT.get(cur,'')}", ""]
-            n += 1
-            tags = ["AI" if r["lane"] == "ai" else "商业"]
-            if r["weight_lane"] == "evergreen":
-                tags.append("长青")
-            if r["is_explore"]:
-                tags.append("🎲探索位")
-            if r["paywalled"]:
-                tags.append("付费墙"
-                            + ("·仅摘要" if (r["paywall_resolution"] or "")
-                               .startswith("summary_only") else "·开放替代"))
-            L.append(f"**{n}. {r['headline'] or r['title']}**  "
-                     f"`{' / '.join(tags)}` — {r['source']}")
-            L.append("")
-            if r["verdict"]:
-                L += [r["verdict"], ""]
-            if r["excerpt"]:
-                try:
-                    for q in json.loads(r["excerpt"]):
-                        L.append(f"> {q}")
-                except Exception:
-                    L.append(f"> {r['excerpt']}")
+            grouped.setdefault(
+                bucket_of(r["published_at"], r["weight_lane"]) or "d7", []).append(r)
+        n = 0
+        for key, label, hint in BUCKET_SECTIONS:
+            items = grouped.get(key, [])
+            L += [f"## {label}（{hint}）· {len(items)} 篇", ""]
+            if not items:
+                L += [f"_{BUCKET_EMPTY[key]}_", ""]
+                continue
+            cur = None
+            for r in sorted(items, key=lambda x: (x["tier"] or 3, x["position"])):
+                if r["tier"] != cur:
+                    cur = r["tier"]
+                    L += [f"### {TIER_LABEL.get(cur,'')} — {TIER_HINT.get(cur,'')}", ""]
+                n += 1
+                tags = ["AI" if r["lane"] == "ai" else "商业"]
+                if r["weight_lane"] == "evergreen":
+                    tags.append("长青")
+                if r["is_explore"]:
+                    tags.append("🎲探索位")
+                if r["paywalled"]:
+                    tags.append("付费墙"
+                                + ("·仅摘要" if (r["paywall_resolution"] or "")
+                                   .startswith("summary_only") else "·开放替代"))
+                L.append(f"**{n}. {r['headline'] or r['title']}**  "
+                         f"`{' / '.join(tags)}` — {r['source']}")
                 L.append("")
-            L += [f"原文：{r['url_canonical']}", ""]
+                L += [r["verdict"] or "> ⚠️ 概括缺失", ""]
+                if r["excerpt"]:
+                    try:
+                        for q in json.loads(r["excerpt"]):
+                            L.append(f"> {q}")
+                    except Exception:
+                        L.append(f"> {r['excerpt']}")
+                else:
+                    L.append("> ⚠️ 摘抄缺失")
+                L.append("")
+                L += [f"原文：{r['url_canonical']}", ""]
 
     if news:
         L += ["## 新闻", ""]
         for i, r in enumerate(news, 1):
-            L.append(f"{i}. {r['verdict'] or r['headline'] or r['title']} "
-                     f"— {r['source']}  \n   {r['url_canonical']}")
-        L.append("")
+            L.append(f"{i}. **{r['headline'] or r['title']}** — {r['source']}")
+            L.append(f"   {r['verdict'] or '⚠️ 概括缺失'}")
+            L.append(f"   {r['url_canonical']}")
+            L.append("")
     return "\n".join(L)
 
 

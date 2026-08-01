@@ -22,7 +22,9 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import sys
+from collections import Counter
 from datetime import datetime, timezone
 
 import _bootstrap  # noqa: F401
@@ -37,6 +39,45 @@ DIMS = ["pm_relevance", "placement", "source_authority", "depth", "popularity",
 
 SLOT_SCORE = {"hero": 1.0, "kingkong": 0.9, "headline": 0.8, "pinned": 0.75,
               "editor": 0.6, "normal": 0.3, "": 0.3}
+
+BUCKET_LABEL = {"d1": "昨日新增", "d3": "近三日", "d7": "本周"}
+BUCKET_ORDER = ["d1", "d3", "d7"]
+
+# A feed date more than this far in the future is a parsing error, not news.
+# HBR IdeaCast has shipped rows dated two months out; letting one through puts
+# a "0 分钟前" item at the top of 必读 forever.
+FUTURE_TOLERANCE_DAYS = 1.0
+
+
+def parse_dt(published_at: str | None) -> datetime | None:
+    if not published_at:
+        return None
+    try:
+        return datetime.strptime(published_at, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def time_bucket(age_days: float | None, cfg: dict) -> tuple[str | None, str]:
+    """Map an age in days onto 昨日新增 / 近三日 / 本周.
+
+    Returns (bucket, reason). `bucket is None` means the item may not appear in
+    the fresh digest at all — the reason string is what `--explain` prints, so
+    a rejection is always legible rather than a silent disappearance.
+    """
+    w = cfg["windows"]
+    if age_days is None:
+        return None, "无发布日期"
+    if age_days < -FUTURE_TOLERANCE_DAYS:
+        return None, f"日期在未来 {-age_days:.1f} 天（源数据错误）"
+    if age_days < w["fresh_hours"] / 24.0:
+        return "d1", ""
+    if age_days < w["recent_days"]:
+        return "d3", ""
+    if age_days < w["week_days"]:
+        return "d7", ""
+    return None, f"超出一周（{age_days:.1f} 天前）"
 
 
 # ---------------------------------------------------------------------------
@@ -158,11 +199,67 @@ def novelty(row, published_hashes: list[int]) -> float:
 
 
 def clickbait_penalty(title: str) -> float:
-    import re
     for pat in lexicon.CLICKBAIT_PATTERNS:
         if re.search(pat, title or "", re.I):
             return settings()["penalties"]["clickbait_mult"]
     return 1.0
+
+
+def bare_category_title(title: str) -> bool:
+    """Is the title just a category label — "product management", "AI
+    fundamentals" — rather than a claim about something?
+
+    Airtable's SEO pages carry exactly this shape. An article title almost
+    always contains a verb, a number, a colon or a question mark; a category
+    label contains none of them.
+    """
+    t = title.strip()
+    if not t or re.search(r"[:：?？!！—|]|\d", t):
+        return False
+    cjk = len(re.findall(r"[一-鿿]", t))
+    if cjk:
+        return cjk <= 10
+    return 1 <= len(t.split()) <= 4
+
+
+def generic_page(rec: dict) -> str:
+    """Is this an evergreen SEO landing page rather than an article?
+
+    Returns a reason string (truthy) to reject, "" to keep.
+
+    Two signals must agree. A URL hit alone convicts Simon Willison's
+    《An opinionated guide to using AI》 and Aakash Gupta's PM design guide —
+    both genuinely good. So the URL is only the *suspicion*; conviction needs
+    either a title that is purely a category noun, or a body that contains
+    neither a time reference nor a single concrete number.
+    """
+    url = (rec.get("url_canonical") or rec.get("url") or "").lower()
+    title = " ".join((rec.get("title") or "").split())
+    if any(re.search(p, url, re.I) for p in lexicon.GENERIC_URL_STRONG):
+        return "笼统页：词条/价目/关于页 URL"
+
+    weak = any(re.search(p, url, re.I) for p in lexicon.GENERIC_URL_WEAK)
+    medium = any(re.search(p, url, re.I) for p in lexicon.GENERIC_URL_MEDIUM)
+    explicit = any(re.search(p, title, re.I)
+                   for p in lexicon.GENERIC_TITLE_PATTERNS)
+
+    # A URL signal is required in every rule below. `bare_category_title` on its
+    # own convicted 《Luma Agents 上线 Layers 图层提取功能》 and Ethan Mollick's
+    # 《Choosing to Stay Human》 — short titles are not evidence of a glossary.
+    if medium and (explicit or bare_category_title(title)):
+        return "笼统页：/what-is 型 URL＋标题只有定义没有主张"
+
+    # Hollow = neither a time reference nor one concrete number in the opening
+    # 2000 chars. Scanning the whole body defeats the test: any long page picks
+    # up a stray year in a footnote.
+    text = f"{title} {rec.get('raw_summary', '')} {rec.get('body_text', '')[:2000]}"
+    hollow = (not any(re.search(p, text, re.I)
+                      for p in lexicon.CONCRETE_NUMBER_PATTERNS)
+              and not any(t in text.lower() for t in lexicon.TIMELINESS_ANCHORS))
+
+    if weak and (explicit or hollow):
+        return f"笼统页：指南型 URL＋{'标题是纯品类词' if explicit else '无时间指代无具体数字'}"
+    return ""
 
 
 # ---------------------------------------------------------------------------
@@ -245,13 +342,9 @@ def score_rows(conn, *, verbose: bool = False) -> list[dict]:
 
     scored = []
     for row in rows:
-        age = None
-        if row["published_at"]:
-            try:
-                dt = datetime.strptime(row["published_at"], "%Y-%m-%dT%H:%M:%SZ")
-                age = (now - dt.replace(tzinfo=timezone.utc)).total_seconds() / 86400
-            except ValueError:
-                pass
+        dt = parse_dt(row["published_at"])
+        age = (now - dt).total_seconds() / 86400 if dt else None
+        bucket, bucket_reason = time_bucket(age, cfg)
 
         f = {
             "pm_relevance": pm_relevance(row["title"], row["raw_summary"] or "",
@@ -293,8 +386,10 @@ def score_rows(conn, *, verbose: bool = False) -> list[dict]:
             "paywalled": row["paywalled"],
             "paywall_resolution": row["paywall_resolution"],
             "published_at": row["published_at"], "age_days": age,
+            "time_bucket": bucket, "bucket_reason": bucket_reason,
             "tags": row["tags"], "category": row["category"],
-            "word_count": row["word_count"],
+            "word_count": row["word_count"], "url_canonical": row["url_canonical"],
+            "body_text": row["body_text"] or "", "raw_summary": row["raw_summary"] or "",
             "lanes": lane_scores, "best_lane": best_lane,
         }
         scored.append(rec)
@@ -360,8 +455,28 @@ def allocate(conn, scored: list[dict], *, verbose: bool = False) -> dict:
     lam = cfg["dedupe"]["mmr_lambda"]
 
     live = [s for s in scored if not s["is_ad"]]
-    fresh = [s for s in live if s["weight_lane"] != "evergreen"]
-    evergreen = [s for s in live if s["weight_lane"] == "evergreen"]
+
+    # --- hard gates ---------------------------------------------------------
+    # Rejections are collected with a reason rather than silently filtered:
+    # `--explain` prints them, and qa_digest.py asserts on them. The evergreen
+    # lane is exempt from the date gate by design — a 6-month-old framework
+    # piece is the whole point of that lane.
+    rejected: list[dict] = []
+    fresh, evergreen = [], []
+    for s in live:
+        g = generic_page(s)
+        if g:
+            s["reject_reason"] = g
+            rejected.append(s)
+            continue
+        if s["weight_lane"] == "evergreen":
+            evergreen.append(s)
+            continue
+        if not s["time_bucket"]:
+            s["reject_reason"] = f"时效闸门：{s['bucket_reason']}"
+            rejected.append(s)
+            continue
+        fresh.append(s)
 
     # --- evergreen lane -----------------------------------------------------
     ever_pick = mmr_select(evergreen, q["evergreen_max"], "evergreen", lam)
@@ -425,21 +540,25 @@ def allocate(conn, scored: list[dict], *, verbose: bool = False) -> dict:
     news = n_ai + n_biz
     news.sort(key=lambda c: -c["lanes"]["news"]["final"])
 
+    buckets = Counter(c["time_bucket"] for c in assigned + news if c["time_bucket"])
     return {"insights": assigned, "news": news, "explore": explore,
-            "evergreen": ever_pick,
+            "evergreen": ever_pick, "rejected": rejected,
             "pool": {"fresh": len(fresh), "evergreen": len(evergreen),
-                     "ai": len(ai_pool), "biz": len(biz_pool)}}
+                     "ai": len(ai_pool), "biz": len(biz_pool),
+                     "rejected": len(rejected)},
+            "buckets": {b: buckets.get(b, 0) for b in BUCKET_ORDER}}
 
 
 def write_shortlist(conn, sel: dict, path: str) -> None:
     payload = {
         "generated_at": db.utcnow(),
         "pool": sel["pool"],
+        "buckets": sel.get("buckets", {}),
         "insights": [
             {k: c.get(k) for k in
              ("id", "tier", "title", "source", "source_tier", "url", "lane",
               "weight_lane", "best_lane", "tags", "category", "published_at",
-              "age_days", "word_count", "auto_pass", "paywalled",
+              "age_days", "time_bucket", "word_count", "auto_pass", "paywalled",
               "paywall_resolution", "is_explore")}
             | {"score": c["lanes"][c["best_lane"]]["final"],
                "features": c["lanes"][c["best_lane"]]["features"]}
@@ -447,9 +566,15 @@ def write_shortlist(conn, sel: dict, path: str) -> None:
         ],
         "news": [
             {k: c.get(k) for k in
-             ("id", "title", "source", "url", "lane", "published_at")}
+             ("id", "title", "source", "url", "lane", "published_at",
+              "time_bucket")}
             | {"score": c["lanes"]["news"]["final"]}
             for c in sel["news"]
+        ],
+        "rejected_sample": [
+            {"id": c["id"], "title": c["title"][:60], "url": c.get("url"),
+             "reason": c.get("reject_reason", "")}
+            for c in sel.get("rejected", [])[:40]
         ],
     }
     with open(path, "w", encoding="utf-8") as f:
@@ -470,7 +595,9 @@ def _explain(c: dict) -> None:
         tag.append("公众号直通")
     if c["paywalled"]:
         tag.append("付费墙")
-    print(f"\n  [{c.get('tier','-')}] {s['final']:.4f} ({ln}) "
+    bucket = (f"长青" if c["weight_lane"] == "evergreen"
+              else BUCKET_LABEL.get(c.get("time_bucket") or "", "❓无桶"))
+    print(f"\n  [{c.get('tier','-')}] {s['final']:.4f} ({ln}) 〔{bucket}〕"
           f"{c['title'][:52]} — {c['source'][:20]} {' '.join(tag)}")
     feats = s["features"]
     parts = [f"{d[:4]}={feats.get(d,0):.2f}" for d in DIMS if feats.get(d, 0) > 0]
@@ -495,7 +622,13 @@ def main() -> int:
     sel = allocate(conn, scored)
     p = sel["pool"]
     print(f"候选池: 新鲜 {p['fresh']}（AI {p['ai']} / 商业 {p['biz']}）· "
-          f"长青 {p['evergreen']}")
+          f"长青 {p['evergreen']} · 硬剔除 {p['rejected']}")
+    rc = Counter(r["reject_reason"].split("：")[0] for r in sel["rejected"])
+    for k, v in rc.most_common():
+        print(f"   ✂ {k}: {v} 篇")
+    b = sel["buckets"]
+    print("时间桶: " + " · ".join(
+        f"{BUCKET_LABEL[k]} {b.get(k, 0)}" for k in BUCKET_ORDER))
     print(f"选出: 洞见 {len(sel['insights'])} 篇"
           f"（AI {sum(1 for c in sel['insights'] if c['lane']=='ai')} / "
           f"商业 {sum(1 for c in sel['insights'] if c['lane']=='biz')} / "
@@ -511,6 +644,11 @@ def main() -> int:
         print("\n=== 新闻（前 8）===")
         for c in sel["news"][:8]:
             _explain(c)
+        print(f"\n=== 被硬剔除的（前 {a.top}）===")
+        for c in sorted(sel["rejected"],
+                        key=lambda x: -x["lanes"][x["best_lane"]]["final"])[:a.top]:
+            print(f"  ✂ {c['reject_reason']}\n     {c['title'][:56]} — "
+                  f"{(c.get('url_canonical') or '')[:78]}")
 
     out = a.out or "data/shortlist.json"
     write_shortlist(conn, sel, out)

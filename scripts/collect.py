@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 import _bootstrap  # noqa: F401
@@ -564,6 +565,51 @@ def run(*, only: list[str] | None = None, dry_run: bool = False,
     return 0
 
 
+def backfill_dates(conn, cfg: dict, http_kw: dict, *, limit: int = 400,
+                   verbose: bool = False) -> dict:
+    """Re-fetch date-less articles and dig the publication date out of the page.
+
+    The 时效闸门 drops anything with no date, which is right — but 116 of the
+    candidate pool had no date purely because `extract_body` only read date
+    meta tags, and six HTML sources publish the date elsewhere (JSON-LD without
+    an articleBody, <span class="writeTime3">, a bare "June 11, 2026").
+    Losing 鸟哥笔记 entirely to a parser gap is not a content decision.
+    """
+    from adapters.html_site import find_published
+    from adapters.http import fetch
+
+    rows = conn.execute(
+        "SELECT id, url_canonical, source_key FROM articles "
+        "WHERE (published_at IS NULL OR published_at='') "
+        "AND status IN ('new','scored') ORDER BY id DESC LIMIT ?", (limit,)
+    ).fetchall()
+
+    stat = {"tried": 0, "filled": 0, "still_none": 0, "fetch_failed": 0,
+            "by_source": Counter()}
+    now = datetime.now(timezone.utc)
+    for r in rows:
+        stat["tried"] += 1
+        res = fetch(r["url_canonical"], accept="text/html,*/*", **http_kw)
+        if not res.ok:
+            stat["fetch_failed"] += 1
+            continue
+        p = find_published(res.text)
+        if not p:
+            stat["still_none"] += 1
+            continue
+        # A recovered date can push an item past the evergreen horizon; recompute
+        # the lane rather than leaving a 2020 post sitting in the fresh lane.
+        lane = assign_weight_lane(_age_days(p, now), cfg)
+        conn.execute("UPDATE articles SET published_at=?, weight_lane=? WHERE id=?",
+                     (p, lane, r["id"]))
+        stat["filled"] += 1
+        stat["by_source"][r["source_key"]] += 1
+        if verbose:
+            print(f"    +{p[:10]} [{r['source_key']}] {r['url_canonical'][:64]}")
+    conn.commit()
+    return stat
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="PM Radar — 多源抓取")
     ap.add_argument("--dry-run", action="store_true", help="只抓不写库")
@@ -575,7 +621,26 @@ def main() -> int:
     ap.add_argument("--skip-evergreen", action="store_true")
     ap.add_argument("--skip-guard", action="store_true",
                     help="跳过睡眠/息屏门禁（调试用）")
+    ap.add_argument("--backfill-dates", action="store_true",
+                    help="给库里没有发布日期的文章补日期（重抓详情页）")
+    ap.add_argument("--limit", type=int, default=400)
     a = ap.parse_args()
+
+    if a.backfill_dates:
+        cfg = settings()
+        conn = db.connect()
+        db.init(conn)
+        f = cfg["fetch"]
+        http_kw = dict(user_agent=f["user_agent"], timeout=f["timeout_sec"],
+                       retries=f["max_retries"],
+                       polite_delay_ms=f["polite_delay_ms"])
+        s = backfill_dates(conn, cfg, http_kw, limit=a.limit, verbose=a.verbose)
+        print(f"补日期：尝试 {s['tried']} · 补上 {s['filled']} · "
+              f"页面里确实没有 {s['still_none']} · 抓取失败 {s['fetch_failed']}")
+        for k, v in s["by_source"].most_common():
+            print(f"   {k}: +{v}")
+        conn.close()
+        return 0
 
     return run(
         only=a.only.split(",") if a.only else None,
