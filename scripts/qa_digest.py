@@ -110,9 +110,16 @@ def check_generic(conn, date: str) -> tuple[bool, list[str]]:
             out.append(f"   {BAD} 混进简报: {(r['title'] or '')[:40]} — {g}\n"
                        f"       {r['url_canonical']}")
 
-    killed = conn.execute(
+    # Every rule in generic_page() requires a URL signal, so the corpus-wide
+    # listing can prefilter on the URL and skip the body regexes for the 99%
+    # that cannot match — 2900 rows × ~20 patterns over full bodies took over
+    # two minutes.
+    url_pats = (lexicon.GENERIC_URL_STRONG + lexicon.GENERIC_URL_MEDIUM
+                + lexicon.GENERIC_URL_WEAK)
+    url_rx = re.compile("|".join(url_pats), re.I)
+    killed = [r for r in conn.execute(
         "SELECT title, url_canonical, raw_summary, body_text FROM articles "
-        "WHERE url_canonical IS NOT NULL").fetchall()
+        "WHERE url_canonical IS NOT NULL") if url_rx.search(r["url_canonical"])]
     reasons: dict[str, list[str]] = {}
     for r in killed:
         g = score.generic_page({
