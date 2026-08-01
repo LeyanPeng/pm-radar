@@ -157,6 +157,10 @@ table.w{width:100%;border-collapse:collapse;font-size:13.5px}
 table.w td,table.w th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
 .bar{height:9px;background:var(--acc);border-radius:5px;display:inline-block;
 vertical-align:middle}
+.bar.up{background:var(--ok)}.bar.down{background:var(--warn)}
+.afwrap{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));
+gap:18px;margin-top:10px}
+.afwrap table{overflow-x:auto;display:block}
 footer{margin-top:50px;padding-top:16px;border-top:1px solid var(--line);
 color:var(--mut);font-size:12px}
 """
@@ -266,8 +270,47 @@ def _card(r, favs: set[int]) -> str:
 </div></article>"""
 
 
+def affinity_panel(conn) -> str:
+    """信源亲和度 Top5 / Bottom5 for the /weights page.
+
+    This lives in render.py rather than server.py because server.py hands its
+    assembled body to `page()`; injecting here is the only seam that does not
+    require touching the server.
+    """
+    try:
+        import learn
+        d = learn.source_affinity(conn)
+    except Exception:
+        return ""
+    if not d["total"]:
+        return ('<h2 class="sec">信源亲和度</h2>'
+                '<p class="noitem">还没有数据。跑 '
+                '<code>python scripts/learn.py --seed-from-digests</code> '
+                '用历史曝光冷启动，或先在简报里点几篇文章。</p>')
+
+    def rows(items, cls):
+        return "".join(
+            f'<tr><td>{esc(r["key"])}</td>'
+            f'<td><span class="bar {cls}" style="width:{max(4, r["mean"] * 120):.0f}px">'
+            f'</span> {r["mean"]:.3f}</td>'
+            f'<td>{r["n"]:.1f}</td></tr>' for r in items)
+
+    return f"""<h2 class="sec">信源亲和度</h2>
+<p class="noitem">从点击 / 收藏 / 标记没用学到的信源偏好（Beta-Bernoulli 后验均值）。
+它以 <code>affinity.source_w</code> 的权重进入每篇文章的最终分。
+共 {d['total']} 个信源有证据；「证据」列是累计的正负样本量，数字小说明还不可靠。</p>
+<div class="afwrap">
+<table class="w"><thead><tr><th>更想看的 Top5</th><th>后验均值</th><th>证据</th></tr></thead>
+<tbody>{rows(d['top'], 'up')}</tbody></table>
+<table class="w"><thead><tr><th>更少看的 Bottom5</th><th>后验均值</th><th>证据</th></tr></thead>
+<tbody>{rows(d['bottom'], 'down')}</tbody></table>
+</div>"""
+
+
 def page(conn, *, title: str, body: str, date: str, active: str = "today") -> str:
     cfg = settings()
+    if active == "weights":
+        body += affinity_panel(conn)
     tabs = [("today", "/", "今日"), ("fav", "/fav", "收藏夹"),
             ("weights", "/weights", "权重面板"), ("archive", "/archive", "历史")]
     nav = "".join(

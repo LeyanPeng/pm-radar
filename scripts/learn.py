@@ -241,6 +241,104 @@ def update_affinity(conn, lookback_days: int) -> int:
     return len(stats)
 
 
+# Synthetic impressions are worth a quarter of a real one. A digest row proves
+# the item was PUT in front of the user, not that they looked at it — impression
+# tracking (IntersectionObserver) only started later. Weighting them at 1.0
+# would let backfilled history outvote every real click for weeks.
+SEED_IMPRESSION_WEIGHT = 0.25
+
+
+def seed_from_digests(conn, *, verbose: bool = False) -> dict:
+    """Cold-start the affinity table from what has actually been published.
+
+    Without this the source dimension is dead weight: `score.py:article_affinity`
+    already reads `('source', key)` with source_w=0.5, but an empty affinity
+    table makes that term identically zero, so 信源 contributes nothing to
+    preference learning until enough clicks accumulate — which for a
+    once-a-day product is weeks.
+
+    Seeding uses the two things we genuinely know for every past digest row:
+    it was shown (weak negative evidence), and whether it drew a click,
+    favourite or dismissal (strong signal, from `events`).
+    """
+    rows = conn.execute(
+        """SELECT g.article_id, g.date, a.source_key, a.category, a.tags
+             FROM digests g JOIN articles a ON a.id = g.article_id""").fetchall()
+    ev = defaultdict(dict)
+    for r in conn.execute(
+        "SELECT article_id, type, value FROM events "
+        "WHERE type IN ('click','favorite','dismiss','dwell')"
+    ):
+        ev[r["article_id"]][r["type"]] = r["value"] or 1.0
+
+    # A day the user never engaged with is a day we cannot read. Counting its
+    # rows as "shown and ignored" is what dragged 虎嗅 to 0.038 on the first
+    # attempt — the source we show MOST became the one the model liked LEAST,
+    # purely because no click had ever been recorded anywhere. Only days with
+    # at least one real interaction contribute negative evidence.
+    observed = {r["date"] for r in conn.execute(
+        """SELECT DISTINCT g.date FROM digests g
+             JOIN events e ON e.article_id = g.article_id
+            WHERE e.type IN ('click','favorite','dismiss','dwell')""")}
+
+    stats: dict[tuple, list] = defaultdict(lambda: [1.0, 1.0])
+    n_shown = n_pos = 0
+    for r in rows:
+        if r["date"] not in observed:
+            continue
+        t = ev.get(r["article_id"], {})
+        pos = (2.0 if t.get("favorite") else 0.0) + (1.0 if t.get("click") else 0.0)
+        if t.get("dismiss"):
+            pos -= 1.0
+        n_shown += 1
+        n_pos += 1 if pos > 0 else 0
+        keys = [("source", r["source_key"] or ""),
+                ("category", r["category"] or "")]
+        keys += [("tag", x) for x in (r["tags"] or "").split(",") if x]
+        for k in keys:
+            if not k[1]:
+                continue
+            if pos > 0:
+                stats[k][0] += pos
+            else:
+                stats[k][1] += SEED_IMPRESSION_WEIGHT
+
+    # Merge, never clobber: real events recorded by update_affinity outrank a
+    # backfill, so seeded evidence is added to whatever is already there.
+    for (kind, key), (a, b) in stats.items():
+        conn.execute(
+            """INSERT INTO affinity(kind,key,alpha,beta,updated) VALUES (?,?,?,?,?)
+               ON CONFLICT(kind,key) DO UPDATE SET
+                   alpha = affinity.alpha + excluded.alpha - 1.0,
+                   beta  = affinity.beta  + excluded.beta  - 1.0,
+                   updated = excluded.updated""",
+            (kind, key, a, b, db.utcnow()))
+    conn.commit()
+
+    n_src = sum(1 for k in stats if k[0] == "source")
+    n_skipped = len(rows) - n_shown
+    if verbose:
+        for (kind, key), (a, b) in sorted(
+                stats.items(), key=lambda kv: -kv[1][0] / (kv[1][0] + kv[1][1])):
+            if kind == "source":
+                print(f"    {key:<22} α={a:.2f} β={b:.2f} "
+                      f"mean={a / (a + b):.3f}")
+    return {"digest_rows": n_shown, "with_signal": n_pos, "sources": n_src,
+            "keys": len(stats), "skipped_unobserved": n_skipped,
+            "observed_days": len(observed)}
+
+
+def source_affinity(conn, limit: int = 5) -> dict:
+    """Top / bottom sources by posterior mean, for the /weights panel."""
+    rows = [{"key": r["key"], "alpha": r["alpha"], "beta": r["beta"],
+             "mean": r["alpha"] / (r["alpha"] + r["beta"]),
+             "n": r["alpha"] + r["beta"] - 2.0}
+            for r in conn.execute(
+                "SELECT key, alpha, beta FROM affinity WHERE kind='source'")]
+    rows.sort(key=lambda x: -x["mean"])
+    return {"total": len(rows), "top": rows[:limit], "bottom": rows[-limit:][::-1]}
+
+
 # ---------------------------------------------------------------------------
 # orchestration
 # ---------------------------------------------------------------------------
@@ -366,6 +464,10 @@ def main() -> int:
     ap.add_argument("--simulate", action="store_true")
     ap.add_argument("--days", type=int, default=14)
     ap.add_argument("--rollback", type=int)
+    ap.add_argument("--seed-from-digests", action="store_true",
+                    help="用历史简报曝光冷启动亲和度（信源/领域/标签）")
+    ap.add_argument("--show-sources", action="store_true",
+                    help="打印信源亲和度 Top5 / Bottom5")
     ap.add_argument("--verbose", "-v", action="store_true")
     a = ap.parse_args()
 
@@ -376,6 +478,23 @@ def main() -> int:
     db.init(conn)
     if a.rollback:
         return rollback(conn, a.rollback)
+    if a.seed_from_digests:
+        s = seed_from_digests(conn, verbose=a.verbose)
+        print(f"冷启动亲和度：{s['observed_days']} 个有互动的日期 · "
+              f"读入 {s['digest_rows']} 条简报（其中 {s['with_signal']} 条被点击/收藏）"
+              f"→ 信源 {s['sources']} 个 · 全部维度 {s['keys']} 项")
+        if s["skipped_unobserved"]:
+            print(f"   跳过 {s['skipped_unobserved']} 条：所在日期没有任何互动记录，"
+                  f"「展示了没点」在那种日子里不构成负证据")
+    if a.show_sources:
+        d = source_affinity(conn)
+        print(f"信源亲和度（共 {d['total']} 个）")
+        print("  ↑ Top5")
+        for r in d["top"]:
+            print(f"    {r['key']:<22} {r['mean']:.3f}  (证据 {r['n']:.1f})")
+        print("  ↓ Bottom5")
+        for r in d["bottom"]:
+            print(f"    {r['key']:<22} {r['mean']:.3f}  (证据 {r['n']:.1f})")
     if a.run:
         run(conn, verbose=a.verbose, force=a.force)
     conn.close()
