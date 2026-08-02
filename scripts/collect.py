@@ -637,6 +637,82 @@ def backfill_dates(conn, cfg: dict, http_kw: dict, *, limit: int = 400,
     return stat
 
 
+def backfill_bodies(conn, cfg: dict, http_kw: dict, *, limit: int = 500,
+                    only: str = "", verbose: bool = False) -> dict:
+    """Fetch the ORIGINAL article for rows that only hold a second-hand summary.
+
+    This is the root fix for the selection bias. 公众号 rows and aihot items were
+    stored with aihot's 60-150 character summary as if it were the article, so
+    `depth` scored near zero and they lost every ranking to full-text articles —
+    8 卡兹克 pieces sat in the DB and never once reached the digest.
+
+    aihot items carry the ORIGINAL url (x.com, IT之家, GitHub …). We follow it.
+    Using aihot's own summary as body text is what caused this and is not allowed.
+
+    mp.weixin.qq.com rate-limits: hitting six articles at the 250ms site default
+    got three verification pages back, which look like successful 200s with an
+    empty body. WeChat therefore gets its own, much slower pace.
+    """
+    from adapters.html_site import extract_body
+    from adapters.http import fetch
+
+    # Must match qa_digest.BODY_MIN. Some aihot rows already hold a 300-character
+    # second-hand summary in body_text — non-empty, so an `= ''` test skips them,
+    # while the check still counts them as having no article. Same threshold both
+    # sides or the backfill silently refuses to fix what the check keeps failing.
+    where = "(body_text IS NULL OR LENGTH(body_text) < 400)"
+    if only == "wechat":
+        where += " AND url_canonical LIKE '%mp.weixin.qq.com%'"
+    elif only == "aihot":
+        where += " AND source_key LIKE 'aihot%'"
+    rows = conn.execute(
+        f"""SELECT id, url_canonical, source, source_key FROM articles
+             WHERE {where}
+             ORDER BY CASE WHEN source LIKE '公众号：%' THEN 0
+                           WHEN source_key='aihot_selected' THEN 1
+                           WHEN source_key LIKE 'aihot%' THEN 2 ELSE 3 END,
+                      published_at DESC
+             LIMIT ?""", (limit,)).fetchall()
+
+    stat = {"tried": 0, "filled": 0, "empty": 0, "failed": 0,
+            "by_source": Counter(), "reasons": []}
+    touched = []
+    for r in rows:
+        u = r["url_canonical"] or ""
+        stat["tried"] += 1
+        kw = dict(http_kw)
+        if "mp.weixin.qq.com" in u:
+            kw["polite_delay_ms"] = 2500
+        res = fetch(u, accept="text/html,*/*", **kw)
+        if not res.ok:
+            stat["failed"] += 1
+            stat["reasons"].append((u, f"抓取失败 {res.error or res.status}"))
+            continue
+        body, summary, pub = extract_body(res.text, u)
+        if len(body) < 400:
+            stat["empty"] += 1
+            stat["reasons"].append(
+                (u, f"页面里没有正文（提取到 {len(body)} 字，多为纯图片推广）"))
+            continue
+        conn.execute(
+            "UPDATE articles SET body_text=?, published_at=COALESCE(published_at,?), "
+            "quality_json=NULL WHERE id=?", (body, pub, r["id"]))
+        touched.append(r["id"])
+        stat["filled"] += 1
+        stat["by_source"][r["source_key"]] += 1
+        if verbose:
+            print(f"    +{len(body):>6}字 [{r['source_key']}] {u[:62]}")
+    conn.commit()
+
+    # quality_json was cleared above, so the standard unscored pass recomputes
+    # depth and word_count for exactly the rows we touched — nothing else moves.
+    if touched:
+        import textquality
+        n = textquality.run(conn, only_unscored=True, verbose=False)
+        stat["rescored"] = n
+    return stat
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="PM Radar — 多源抓取")
     ap.add_argument("--dry-run", action="store_true", help="只抓不写库")
@@ -650,8 +726,33 @@ def main() -> int:
                     help="跳过睡眠/息屏门禁（调试用）")
     ap.add_argument("--backfill-dates", action="store_true",
                     help="给库里没有发布日期的文章补日期（重抓详情页）")
+    ap.add_argument("--backfill-bodies", action="store_true",
+                    help="给只有二手摘要的文章补原文正文（公众号 / aihot 优先）")
+    ap.add_argument("--only-kind", default="", choices=["", "wechat", "aihot"])
     ap.add_argument("--limit", type=int, default=400)
     a = ap.parse_args()
+
+    if a.backfill_bodies:
+        cfg = settings()
+        conn = db.connect()
+        db.init(conn)
+        f = cfg["fetch"]
+        http_kw = dict(user_agent=f["user_agent"], timeout=f["timeout_sec"],
+                       retries=f["max_retries"],
+                       polite_delay_ms=f["polite_delay_ms"])
+        s = backfill_bodies(conn, cfg, http_kw, limit=a.limit,
+                            only=a.only_kind, verbose=a.verbose)
+        print(f"补正文：尝试 {s['tried']} · 补上 {s['filled']} · "
+              f"页面无正文 {s['empty']} · 抓取失败 {s['failed']}"
+              + (f" · 重算质量 {s['rescored']} 篇" if s.get("rescored") else ""))
+        for k, v in s["by_source"].most_common():
+            print(f"   {k}: +{v}")
+        if s["reasons"]:
+            print(f"   未补上的 {len(s['reasons'])} 条，原因：")
+            for u, why in s["reasons"][:25]:
+                print(f"     {why}  {u[:66]}")
+        conn.close()
+        return 0
 
     if a.backfill_dates:
         cfg = settings()

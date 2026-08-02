@@ -225,6 +225,173 @@ def check_complete(conn, date: str) -> tuple[bool, list[str]]:
     return ok, out
 
 
+BODY_MIN = 400
+WECHAT_MIN, AIHOT_MIN = 40, 60
+
+
+def check_bodies(conn, _date: str) -> tuple[bool, list[str]]:
+    """Do the 精品 sources actually hold the ORIGINAL article, or a summary?
+
+    This is the root cause of the whole selection bias: a row storing aihot's
+    60-150 character summary scores near zero on `depth` and loses every
+    ranking to a full-text article, so 公众号 pieces never reached the digest.
+    """
+    groups = [
+        ("公众号", "source LIKE '公众号：%'", WECHAT_MIN),
+        ("aihot 精选(7天内)",
+         "source_key='aihot_selected' AND published_at >= datetime('now','-7 days')",
+         AIHOT_MIN),
+    ]
+    out, ok = [], True
+    for label, where, floor in groups:
+        total = conn.execute(
+            f"SELECT COUNT(*) c FROM articles WHERE {where}").fetchone()["c"]
+        withb = conn.execute(
+            f"SELECT COUNT(*) c FROM articles WHERE {where} "
+            f"AND LENGTH(body_text) > {BODY_MIN}").fetchone()["c"]
+        good = withb >= floor
+        ok = ok and good
+        out.append(f"   {OK if good else BAD} {label}_有正文={withb}/{total} "
+                   f"（要求 ≥{floor}）")
+        for r in conn.execute(
+            f"SELECT url_canonical, LENGTH(body_text) bl, substr(title,1,32) t "
+            f"FROM articles WHERE {where} AND "
+            f"(body_text IS NULL OR LENGTH(body_text) <= {BODY_MIN}) "
+            f"ORDER BY published_at DESC LIMIT 8"
+        ):
+            out.append(f"       缺正文({r['bl'] or 0}字) {r['t']}  {r['url_canonical'][:56]}")
+
+    # X/Twitter cannot be fetched from this environment at all — call it out so
+    # a shortfall is never mistaken for a broken extractor.
+    nx = conn.execute(
+        "SELECT COUNT(*) c FROM articles WHERE source_key='aihot_selected' "
+        "AND published_at >= datetime('now','-7 days') "
+        "AND (url_canonical LIKE '%//x.com/%' OR url_canonical LIKE '%//twitter.com/%')"
+    ).fetchone()["c"]
+    out.append(f"   其中 x.com/twitter {nx} 条：需要登录态，静态层取不到正文")
+    return ok, out
+
+
+def check_mustinclude(conn, date: str) -> tuple[bool, list[str]]:
+    """精品直通：公众号主文与当日新增 aihot 精选必须进得去。
+
+    合法的落选理由只有两个——命中广告，或与已选条目重复。其余都算失败。
+    """
+    import score
+
+    rows = conn.execute(
+        """SELECT id, source, source_key, title, is_ad, published_at, cluster_id,
+                  LENGTH(body_text) bl
+             FROM articles
+            WHERE published_at >= datetime('now','-7 days')
+              AND (source LIKE '公众号：%' OR source_key='aihot_selected')"""
+    ).fetchall()
+    in_digest = {r["article_id"] for r in conn.execute(
+        "SELECT article_id FROM digests WHERE date=?", (date,))}
+    ever = {r["article_id"] for r in conn.execute(
+        "SELECT article_id FROM published")}
+
+    wanted, missed, excused = [], [], []
+    seen_acct = set()
+    for r in sorted(rows, key=lambda x: (x["published_at"] or ""), reverse=True):
+        acct = score.wechat_account({"source": r["source"]})
+        if acct:
+            if acct in seen_acct:
+                continue                       # 一天只认最新一篇主文
+            seen_acct.add(acct)
+            label = f"{acct} 公众号主文"
+        else:
+            label = "aihot 精选"
+        wanted.append(r["id"])
+        if r["id"] in in_digest or r["id"] in ever:
+            continue
+        if r["is_ad"]:
+            excused.append((label, r["title"], "广告"))
+        else:
+            missed.append((label, r["title"], f"未进且无合法理由（正文 {r['bl'] or 0} 字）"))
+
+    out = [f"   直通候选={len(wanted)} · 已进/进过={len(wanted)-len(missed)-len(excused)}"
+           f" · 广告免除={len(excused)} · {BAD if missed else OK} 漏掉={len(missed)}"]
+    for label, t, why in missed[:10]:
+        out.append(f"   {BAD} {label}｜{(t or '')[:38]} — {why}")
+    for label, t, why in excused[:4]:
+        out.append(f"   {WARN}{label}｜{(t or '')[:38]} — {why}（合法）")
+    return not missed, out
+
+
+def check_genre(conn, date: str) -> tuple[bool, list[str]]:
+    """体裁按内容判，不按篇幅。聚合稿/快讯不许进洞见，深度讨论不许当新闻。"""
+    import score
+
+    rows = rows_for(conn, date)
+    out, bad = [], []
+    for r in rows:
+        rec = {"title": r["title"], "url_canonical": r["url_canonical"],
+               "raw_summary": r["raw_summary"] or "", "body_text": r["body_text"] or ""}
+        g, why = score.genre_of(rec)
+        mod = "洞见" if r["module"] == "insight" else "新闻"
+        want = "essay" if r["module"] == "insight" else "news"
+        flag = OK if g == want else BAD
+        if g != want:
+            bad.append((mod, r["title"], g, why))
+        out.append(f"   {flag} [{mod}] {(r['title'] or '')[:34]} → {g}｜{why[:44]}")
+
+    hard = [b for b in bad if b[0] == "洞见"]
+    out.insert(0, f"   洞见里体裁不符={len(hard)}（新闻里出现深度长文只记不判）")
+    return not hard, out
+
+
+def check_topics(conn, date: str) -> tuple[bool, list[str]]:
+    """非 AI 只留互联网/科技/快消/电商/内容娱乐/商业方法论；金融投资生活房价 0 条。"""
+    import score
+
+    cfg = settings()["quota"]
+    rows = rows_for(conn, date)
+    ins = [r for r in rows if r["module"] == "insight"]
+    news = [r for r in rows if r["module"] == "news"]
+    lane = {r["id"]: r for r in conn.execute(
+        "SELECT id, lane FROM articles")} if False else {}
+    lanes = {r["id"]: r["lane"] for r in conn.execute("SELECT id, lane FROM articles")}
+
+    def split(items):
+        a = sum(1 for r in items if lanes.get(r["id"]) == "ai")
+        return a, len(items) - a
+
+    ia, ib = split(ins)
+    na, nb = split(news)
+    deny = []
+    for r in rows:
+        if lanes.get(r["id"]) == "ai":
+            continue
+        ok, why = score.biz_topic({
+            "title": r["title"], "raw_summary": r["raw_summary"] or "",
+            "body_text": r["body_text"] or ""})
+        if not ok:
+            deny.append((r["module"], r["title"], why))
+
+    tgt_a, tgt_b = cfg["insight_ai"], cfg["insight_biz"]
+    ratio_ok = abs(ia - tgt_a) <= 1 and abs(ib - tgt_b) <= 1
+    news_ok = abs(na - cfg["news_ai"]) <= 2 and abs(nb - cfg["news_biz"]) <= 2
+    out = [
+        f"   {OK if ratio_ok else BAD} 洞见 AI:非AI = {ia}:{ib}（目标 {tgt_a}:{tgt_b}±1）",
+        f"   {OK if news_ok else BAD} 新闻 AI:非AI = {na}:{nb}（目标 "
+        f"{cfg['news_ai']}:{cfg['news_biz']}±2）",
+        f"   {OK if not deny else BAD} 简报里命中禁区的非 AI 条目={len(deny)}",
+    ]
+    for m, t, why in deny[:8]:
+        out.append(f"   {BAD} [{'洞见' if m == 'insight' else '新闻'}] "
+                   f"{(t or '')[:34]} — {why}")
+    for r in rows:
+        if lanes.get(r["id"]) == "ai":
+            continue
+        ok, why = score.biz_topic({
+            "title": r["title"], "raw_summary": r["raw_summary"] or "",
+            "body_text": r["body_text"] or ""})
+        if ok:
+            out.append(f"   · 非AI [{(r['title'] or '')[:30]}] → {why[:52]}")
+    return ratio_ok and news_ok and not deny, out
+
+
 def check_affinity(conn, _date: str) -> tuple[bool, list[str]]:
     n = conn.execute(
         "SELECT COUNT(*) c FROM affinity WHERE kind='source'").fetchone()["c"]
@@ -239,6 +406,10 @@ def check_affinity(conn, _date: str) -> tuple[bool, list[str]]:
 
 
 CHECKS = {
+    "bodies": ("精品有没有原文", check_bodies),
+    "mustinclude": ("精品直通", check_mustinclude),
+    "genre": ("体裁按内容分", check_genre),
+    "topics": ("配额与题材", check_topics),
     "dates": ("时效闸门", check_dates),
     "generic": ("笼统页过滤", check_generic),
     "complete": ("三段式补齐", check_complete),

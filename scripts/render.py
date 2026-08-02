@@ -357,6 +357,15 @@ def digest_body(conn, date: str, favs: set[int]) -> str:
     out = [_perm_block(conn)]
     if ins:
         out.append('<h2 class="sec">行业洞见</h2>')
+        # 配额凑不满就留空位说明白，不许放宽题材去凑数。
+        cfg_q = settings()["quota"]
+        n_biz = sum(1 for r in ins if r["lane"] != "ai")
+        if n_biz < cfg_q["insight_biz"]:
+            out.append(
+                f'<p class="noitem">非 AI 长文 {n_biz}/{cfg_q["insight_biz"]} 篇'
+                f'{"　—— 今日无合格非 AI 长文" if n_biz == 0 else ""}。'
+                f'题材只收互联网/科技/快消/电商/内容娱乐/商业方法论，'
+                f'金融投资与生活类一律不进，宁缺勿滥。</p>')
         grouped: dict[str, list] = {}
         for r in ins:
             grouped.setdefault(

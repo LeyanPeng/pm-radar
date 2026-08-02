@@ -464,10 +464,72 @@ def _date_in(chunk: str) -> str | None:
     return None
 
 
-def extract_body(text: str) -> tuple[str, str, str | None]:
+# ---------------------------------------------------------------------------
+# 微信公众号
+# ---------------------------------------------------------------------------
+# Verified 2026-08-03: mp.weixin.qq.com/s/* returns 200 with the full article to
+# plain urllib — no CDP, no login, no WAF. The body lives in
+# <div id="js_content"> and the publish time in `var ct = "1785304800"`.
+# The generic <article>/<main> heuristic finds neither, which is why all 47
+# 公众号 rows in the DB had body_text=0 and lost every ranking to full-text
+# articles from the same outlets' websites.
+_WECHAT_START_RE = re.compile(r'(?is)<div[^>]+\bid=["\']js_content["\'][^>]*>')
+_WECHAT_END_RES = [re.compile(p, re.I) for p in (
+    r'<div[^>]+class=["\'][^"\']*rich_media_tool', r'id=["\']js_pc_qr_code["\']',
+    r'id=["\']js_sg_bar["\']', r'id=["\']js_profile_qrcode["\']',
+    r'<div[^>]+class=["\'][^"\']*rich_media_area_extra', r'<script',
+)]
+_WECHAT_CT_RE = re.compile(r'var\s+(?:ct|create_time)\s*=\s*["\'](\d{9,11})["\']')
+_BLOCK_END_RE = re.compile(r"(?is)</(p|section|div|li|h[1-6]|br)\s*>|<br\s*/?>")
+
+
+def wechat_body(text: str) -> tuple[str, str | None]:
+    """Return (body_text, published_at) for an mp.weixin.qq.com article page."""
+    m = _WECHAT_START_RE.search(text or "")
+    if not m:
+        return "", _wechat_time(text)
+    chunk = text[m.end():]
+    cut = len(chunk)
+    for rx in _WECHAT_END_RES:
+        e = rx.search(chunk)
+        if e and e.start() < cut:
+            cut = e.start()
+    chunk = chunk[:cut]
+
+    # WeChat nests <section>/<span> arbitrarily deep and puts one sentence per
+    # block, so paragraph-level extraction has to close on any block tag rather
+    # than on <p> alone.
+    chunk = _BLOCK_END_RE.sub("\n", chunk)
+    lines = []
+    for ln in strip_html(chunk).split("\n"):
+        ln = ln.replace(" ", " ").strip()
+        if len(ln) >= 8:                 # drop image captions and stray spacers
+            lines.append(ln)
+    return "\n\n".join(lines), _wechat_time(text)
+
+
+def _wechat_time(text: str) -> str | None:
+    m = _WECHAT_CT_RE.search(text or "")
+    if not m:
+        return None
+    from datetime import datetime, timezone
+    try:
+        dt = datetime.fromtimestamp(int(m.group(1)), tz=timezone.utc)
+    except (ValueError, OSError, OverflowError):
+        return None
+    return _sane(dt.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+
+def extract_body(text: str, url: str = "") -> tuple[str, str, str | None]:
     """Return (body_text, summary, published_at) from an article page."""
     metas = _metas(text)
     summary = strip_html(metas.get("og:description") or metas.get("description") or "")
+
+    if "mp.weixin.qq.com" in (url or "") or 'id="js_content"' in (text or "")[:400000]:
+        body, pub = wechat_body(text)
+        if body:
+            return body, summary or body[:300], pub or find_published(text)
+
     published = find_published(text)
 
     # JSON-LD articleBody is the cleanest source when present.

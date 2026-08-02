@@ -1,0 +1,57 @@
+你是执行者，这份文档是唯一任务来源。中途没人可问，拿不准的写进 BLOCKED.md，跳过做别的，最后随交付提交。断了或换会话：先读 PROGRESS.md 接着做，别重做；每做完一项立刻更新。
+这活为什么干：PM Radar 选出来的内容偏得厉害，根子是一件事——公众号和 aihot 的条目在库里只有 60-150 字的二手摘要，没有原文。深度分算不出来，于是永远输给有全文的官网稿。结果是：8 篇卡兹克一篇都没进过简报，非 AI 新闻 10 条全是 A 股公告。干完之后，精品先被读全文再参与竞争，非 AI 只剩互联网/科技/快消。
+打架时的让步顺序：原文真实 > 精品必进 > 题材干净 > 覆盖全 > 跑得快。
+「只允许/不许」违反算失败；「建议」有更好的路就走，在 PROGRESS.md 记一句为什么。
+
+## 我替领导拍的板
+- 长文 AI:非AI 改 6:6（原 8:4）；新闻维持 10:10｜错了代价：非 AI 长文可能凑不满，宁缺勿滥
+- 非AI 允许：互联网/科技/快消/电商/内容娱乐 + 商业方法论（HBR、Stratechery 讲组织与商业模式的算）；禁止：股票、财报数字本身、宏观、房价、生活方式｜错了代价：误杀少数好文
+- 体裁看内容不看长度：有论证/取舍/方法论=长文，只陈述发生了什么=新闻｜错了代价：判错的写进 BLOCKED.md
+- 直通位不参与打分，但仍过广告判定与去重；命中广告照样归零｜错了代价：直通位混进软文
+- 抓不到原文的条目一律不进长文，可进新闻｜错了代价：少数抓取失败的精品降级
+
+## 你的一亩三分地
+只允许改：config/、scripts/collect.py、score.py、render.py、qa_digest.py、adapters/、C:\Users\22300\.claude\skills\pm-radar\SKILL.md。其余只读。
+判卷标准碰都不许碰：qa_length_bias.py、textquality.py、learn.py 的 simulate()。
+忍住不许动，写进 BLOCKED.md：重构 textquality.py、加 requirements.txt、装任何第三方库（零依赖是硬约束）。
+收不回的操作（删 pmradar.db、删 published 表、schtasks /Delete）停下写 BLOCKED.md。
+
+## 背景数字（2026-08-03 实测）
+公众号 47 篇，body_text 全为 0；aihot 精选 94 条、库里已收 92 条，其中有正文(>400字)仅 4 条。卡兹克 8 篇全在库、状态 scored、进简报 0 次（分 0.32-0.39，输给简报里的 0.48-0.65）。
+关键实测：mp.weixin.qq.com/s/* 对普通 urllib 返回 200 全文，正文在 <div id="js_content">（24751 字符 HTML），发布时间在 var ct="1785304800"。不需要 CDP、不需要登录、无封号风险。
+lane 分布 ai 3274 / biz 182；36氪快讯 60 条、正文 35 条。category 字段 1096 条为空。
+
+## 任务 0
+cd C:\Users\22300\pm-radar && python scripts/db.py && python scripts/qa_digest.py --check-all
+核对上面数字。命令不存在或检查空转当场记 BLOCKED.md。对不上就停，证据写 BLOCKED.md 最上面，只做不受影响的部分。核对无误后把「目标／顺序／最大风险」≤10 行写进 PROGRESS.md 再动工。
+
+## 任务 1 把原文抓回来（先做，后面全依赖）
+adapters/html_site.py 加微信抽取：正文取 <div id="js_content"> 内的 <p>/<section> 文本，日期取 var ct 时间戳。aihot 条目顺着它自带的原始 url 去抓正文，不许再拿 aihot 摘要当正文。
+collect.py 加 --backfill-bodies，给 body_text 为空的行补正文，补完重算 word_count 与 quality_json。
+验收：python scripts/collect.py --backfill-bodies -v 后跑 python scripts/qa_digest.py --check-bodies，断言公众号有正文 ≥40/47、aihot 精选有正文 ≥60/92，并打印每个失败 URL 的原因。
+反向验证：挑一篇已补好的公众号文清空 body_text，重跑 --check-bodies 贴变红输出，再补回贴全绿。
+
+## 任务 2 精品直通（不打分）
+score.py:allocate 里加直通通道，按下列顺序无条件占位、不参与九维排序：①卡兹克/虎嗅/36氪公众号当日主文（各取当天最新 1 篇）②aihot 精选条目。直通位仍要过广告判定与去重，命中广告归零剔除。
+aihot 精选池是 7 天窗口 94 条，一天塞不下：直通只对「当日新增」的精选条目生效，未进的滚到次日仍算新增，直到进过一次为止。
+验收：python scripts/qa_digest.py --check-mustinclude 断言当日窗口内存在的公众号主文 100% 在简报里、当日新增 aihot 精选进入率 100%（未进的必须逐条打印原因，只有「广告」「重复」两种理由合法）。
+反向验证：把某篇公众号主文标记 is_ad=1，重跑证明它被剔除且原因打印为「广告」，还原后贴全绿。
+
+## 任务 3 体裁按内容分
+config/lexicon.py 加 GENRE_SIGNALS：论证连接词、第一人称判断、方法论词、取舍对比 → 长文；纯事实陈述、发布/公告/融资句式、快讯 URL → 新闻。score.py 用它决定进洞见还是新闻，不许只看 word_count。
+验收：python scripts/qa_digest.py --check-genre 打印每条的体裁判据；断言「氪星晚报/早鸟报/日报」类聚合稿不在洞见、36kr newsflashes 不在洞见、播客与深度访谈不在新闻。
+
+## 任务 4 配额与题材
+config/settings.json 把 insight_ai/insight_biz 改 6/6。config/lexicon.py 加 BIZ_ALLOW（互联网/科技/快消/电商/内容娱乐/商业方法论）与 BIZ_DENY（股票/证券/财报/宏观/房价/生活方式），score.py 对 lane=biz 的候选先过白名单再进池。
+验收：python scripts/qa_digest.py --check-topics 断言洞见 AI:非AI 在 6:6±1、新闻 10:10±2，且简报里 0 条命中 BIZ_DENY；打印每条非 AI 的归类依据。
+反向验证：造一条「某某股份：股票交易异常波动」的候选，证明它被 BIZ_DENY 剔除并打印原因。
+
+## 考场纪律
+不许改松验收断言、不许 || true、不许调低阈值、不许删测试、不许用 mock 顶替真实抓取、不许给检查加 skip。不许新增第三方依赖。不许为了凑够非 AI 名额放宽题材白名单——凑不满就留空位并在页面显示「今日无合格非 AI 长文」。
+同一条验收连败 3 次换下一项；结果比开工差就回滚如实报告——「没做成但说清了」合格，「做了但更糟」不合格。每完成一个任务 git commit 一次。
+
+## 年终述职就看这两条
+1. python scripts/daily.py --skip-guard 后 python scripts/qa_digest.py --check-all 全绿，且新增的 --check-bodies/--check-mustinclude/--check-genre/--check-topics 四项全绿：公众号正文 ≥40/47、公众号主文与 aihot 精选 100% 进入（例外须打印合法理由）、洞见 6:6±1、0 条金融投资题材。
+2. python scripts/qa_length_bias.py 与 python scripts/learn.py --simulate --days 21 相对开工时不退步——证明这轮没破坏深度引擎与学习护栏。补正文会让样本变大，r 允许变化，但要贴出开工前后两次实测数字并说明变化来自语料而非引擎。
+每条都要在对话里贴实际命令输出（含反向验证的红→绿证据），只说做完了不算。BLOCKED.md 随交付提交，空的也写「无」。
+止损：或已跑满 12 轮——满轮即停，如实汇报卡在哪、还差什么。

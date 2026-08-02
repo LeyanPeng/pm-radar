@@ -222,6 +222,82 @@ def bare_category_title(title: str) -> bool:
     return 1 <= len(t.split()) <= 4
 
 
+MUST_ACCOUNTS = ("数字生命卡兹克", "虎嗅", "36氪")
+
+
+def wechat_account(rec: dict) -> str:
+    """Which must-include 公众号 this row is, if any.
+
+    Only the three the user named. Match on the aihot `source` field, which
+    reads 「公众号：数字生命卡兹克」, not on the article title.
+    """
+    src = rec.get("source") or ""
+    if "公众号" not in src:
+        return ""
+    for a in MUST_ACCOUNTS:
+        if a in src:
+            return a
+    return ""
+
+
+def genre_of(rec: dict) -> tuple[str, str]:
+    """essay (深度长文) or news (只报事实)? Decided by content, never by length.
+
+    《氪星晚报》is 2061 words and was sitting in 洞见 tier 2; Product Coalition's
+    hour-long podcast discussion was filed as a one-line news item. Word count
+    cannot tell those apart — whether the author is *arguing* can.
+    """
+    title = " ".join((rec.get("title") or "").split())
+    url = (rec.get("url_canonical") or rec.get("url") or "").lower()
+    body = (rec.get("body_text") or "")[:12000]
+    blob = f"{title}\n{rec.get('raw_summary', '')}\n{body}".lower()
+
+    for t in lexicon.GENRE_ROUNDUP_TITLE:
+        if t.lower() in title.lower():
+            return "news", f"标题含聚合稿标记「{t}」"
+    for p in lexicon.GENRE_NEWS_URL:
+        if re.search(p, url):
+            return "news", "快讯型 URL"
+
+    buckets = {k: sum(1 for t in v if t.lower() in blob)
+               for k, v in lexicon.GENRE_ESSAY_SIGNALS.items()}
+    covered = sum(1 for v in buckets.values() if v)
+    hits = sum(buckets.values())
+    news_hits = sum(1 for t in lexicon.GENRE_NEWS_SIGNALS if t.lower() in blob)
+
+    # Two different kinds of essay signal, or a lot of one kind, means the piece
+    # is reasoning rather than reporting. A launch announcement can quote a CEO
+    # saying "we believe", so one lone stance hit is not enough.
+    if covered >= 2 and hits >= 4:
+        top = ",".join(f"{k}×{v}" for k, v in buckets.items() if v)
+        return "essay", f"论证信号 {top}"
+    if news_hits >= 2:
+        return "news", f"发布/公告句式 ×{news_hits}，无成规模论证信号"
+    return ("essay", f"论证信号弱({hits})但也无公告句式，按长文") if hits else \
+           ("news", "既无论证也无明确公告句式，按新闻")
+
+
+def biz_topic(rec: dict) -> tuple[bool, str]:
+    """For lane='biz' only: is this 互联网/科技/快消, or is it 金融/房价/生活?
+
+    DENY beats ALLOW. 2026-08-01 的非 AI 新闻 10 条全是 A 股公告，就是因为
+    biz 池只有 182 条而 36氪快讯占 60 条，谁都没拦。
+    """
+    title = " ".join((rec.get("title") or "").split())
+    blob = f"{title} {rec.get('raw_summary', '')} {(rec.get('body_text') or '')[:2500]}"
+    deny = [t for t in lexicon.BIZ_DENY if t in blob]
+    if deny:
+        return False, f"命中禁区「{'、'.join(deny[:3])}」"
+    allow = [(k, t) for k, terms in lexicon.BIZ_ALLOW.items()
+             for t in terms if t.lower() in blob.lower()]
+    if allow:
+        cats = sorted({k for k, _ in allow})
+        return True, f"{'/'.join(cats)}（{'、'.join(t for _, t in allow[:3])}）"
+    if (rec.get("source_key") or "") in lexicon.BIZ_TECH_SOURCES:
+        return True, f"科技/互联网媒体出品（{rec.get('source_key')}），出处即领域"
+    return False, "不属于互联网/科技/快消/电商/内容娱乐/商业方法论任何一类"
+
+
 def generic_page(rec: dict) -> str:
     """Is this an evergreen SEO landing page rather than an article?
 
@@ -464,6 +540,14 @@ def allocate(conn, scored: list[dict], *, verbose: bool = False) -> dict:
     rejected: list[dict] = []
     fresh, evergreen = [], []
     for s in live:
+        s["genre"], s["genre_reason"] = genre_of(s)
+        if s["lane"] == "biz":
+            ok, why = biz_topic(s)
+            s["topic_reason"] = why
+            if not ok:
+                s["reject_reason"] = f"非AI题材：{why}"
+                rejected.append(s)
+                continue
         g = generic_page(s)
         if g:
             s["reject_reason"] = g
@@ -478,22 +562,67 @@ def allocate(conn, scored: list[dict], *, verbose: bool = False) -> dict:
             continue
         fresh.append(s)
 
+    # --- 精品直通：不参与九维排序 ------------------------------------------
+    # 用户原话：卡兹克/虎嗅/36氪公众号的主文章和 aihot 精选「不需要计算权重，
+    # 直接纳入」。它们仍然要过广告判定（is_ad 已在 live 里滤掉）与去重。
+    # 抓不到原文的直通条目只能进新闻——第一档承诺「摘抄可代替读全文」，
+    # 一份二手摘要兑现不了。
+    must, must_ids = [], set()
+    seen_account = set()
+    for s in sorted(fresh, key=lambda c: (c["age_days"] if c["age_days"] is not None else 1e9)):
+        acct = wechat_account(s)
+        if acct and acct not in seen_account:
+            seen_account.add(acct)                 # 一天一篇主文
+            why = f"{acct} 公众号当日主文"
+        elif s["source_key"] == "aihot_selected":
+            why = "aihot 精选（当日新增）"
+        else:
+            continue
+        if s["id"] in must_ids:
+            continue
+        s["must_include"] = why
+        s["has_body"] = len(s.get("body_text") or "") > 400
+        must.append(s)
+        must_ids.add(s["id"])
+    # 直通不是无限量。aihot 精选池是 7 天窗口、首轮可能积压近百条，一天塞不下；
+    # 没进的留在 status='scored'，次日仍算「新增」，直到进过一次为止。
+    must.sort(key=lambda s: (0 if wechat_account(s) else 1,
+                             s["age_days"] if s["age_days"] is not None else 1e9))
+    # 公众号主文拿洞见的保底席（最多 3 个号各一篇）。aihot 精选整体是纯 AI 题材，
+    # 若也占满洞见，AI:非AI 就永远做不到 6:6 —— 所以它保证「进简报」，
+    # 优先补洞见的 AI 名额，装不下的转新闻，再装不下的留到次日。
+    must_wechat = [s for s in must if wechat_account(s) and s["genre"] == "essay"
+                   and s["has_body"]]
+    must_aihot = [s for s in must if s not in must_wechat]
+    room_ai = max(0, q["insight_ai"] - sum(1 for s in must_wechat if s["lane"] == "ai"))
+    aihot_essay = [s for s in must_aihot
+                   if s["genre"] == "essay" and s["has_body"]][:room_ai]
+    must_essay = must_wechat + aihot_essay
+    must_ids_essay = {s["id"] for s in must_essay}
+    must_news = [s for s in must if s["id"] not in must_ids_essay
+                 ][: q["news_total"]]
+
     # --- evergreen lane -----------------------------------------------------
     ever_pick = mmr_select(evergreen, q["evergreen_max"], "evergreen", lam)
 
-    # --- insights: AI 8 / biz 4, a hard 2:1 quota --------------------------
-    ai_pool = [s for s in fresh if s["lane"] == "ai"]
-    biz_pool = [s for s in fresh if s["lane"] == "biz"]
-    n_ever = len(ever_pick)
-    ai_n = max(0, q["insight_ai"] - sum(1 for e in ever_pick if e["lane"] == "ai"))
-    biz_n = max(0, q["insight_biz"] - sum(1 for e in ever_pick if e["lane"] == "biz"))
+    # --- insights: AI 6 / biz 6 --------------------------------------------
+    # 只有 essay 体裁进洞见：《氪星晚报》2061 词也是聚合稿，不是长文。
+    ai_pool = [s for s in fresh if s["lane"] == "ai" and s["genre"] == "essay"
+               and s["id"] not in must_ids]
+    biz_pool = [s for s in fresh if s["lane"] == "biz" and s["genre"] == "essay"
+                and s["id"] not in must_ids]
+    ai_n = max(0, q["insight_ai"] - sum(1 for e in ever_pick + must_essay
+                                        if e["lane"] == "ai"))
+    biz_n = max(0, q["insight_biz"] - sum(1 for e in ever_pick + must_essay
+                                          if e["lane"] == "biz"))
 
-    seen_hashes = [e["simhash"] for e in ever_pick if e["simhash"] is not None]
+    seen_hashes = [e["simhash"] for e in ever_pick + must_essay
+                   if e["simhash"] is not None]
     ai_pick = mmr_select(ai_pool, ai_n, "main", lam, seen=seen_hashes)
     seen_hashes += [c["simhash"] for c in ai_pick if c["simhash"] is not None]
     biz_pick = mmr_select(biz_pool, biz_n, "main", lam, seen=seen_hashes)
 
-    insights = ever_pick + ai_pick + biz_pick
+    insights = must_essay + ever_pick + ai_pick + biz_pick
     insights.sort(key=lambda c: -c["lanes"][c["best_lane"]]["final"])
 
     # --- exploration slots: anti-filter-bubble ------------------------------
@@ -509,14 +638,19 @@ def allocate(conn, scored: list[dict], *, verbose: bool = False) -> dict:
     for e in explore:
         e["is_explore"] = True
     if explore:
-        # Explore slots replace the weakest picks, they are not extra volume.
-        insights = insights[: max(0, len(insights) - len(explore))] + explore
+        # Explore slots replace the weakest picks, they are not extra volume —
+        # and they may never evict a must-include piece.
+        droppable = [c for c in insights if not c.get("must_include")]
+        keep = [c for c in insights if c.get("must_include")]
+        insights = keep + droppable[: max(0, len(droppable) - len(explore))] + explore
 
     # --- tiering ------------------------------------------------------------
     # Paywalled items with no open substitute cannot hold tier 1, which promises
     # 摘抄可代替读全文 — a teaser cannot keep that promise.
     tiers = q["insight_tiers"]
-    ranked = sorted(insights, key=lambda c: -c["lanes"][c["best_lane"]]["final"])
+    # 直通位排在最前：它们「不需要计算权重」，所以不能拿分数跟别人比。
+    ranked = sorted(insights, key=lambda c: (
+        0 if c.get("must_include") else 1, -c["lanes"][c["best_lane"]]["final"]))
     assigned, idx = [], 0
     for tier_no, size in enumerate(tiers, start=1):
         for _ in range(size):
@@ -532,17 +666,23 @@ def allocate(conn, scored: list[dict], *, verbose: bool = False) -> dict:
 
     # --- news: AI 10 / biz 10, an even split -------------------------------
     used = {c["id"] for c in assigned}
+    forced = [s for s in must_news if s["id"] not in used]
+    used |= {s["id"] for s in forced}
     news_ai = [s for s in fresh if s["lane"] == "ai" and s["id"] not in used]
     news_biz = [s for s in fresh if s["lane"] == "biz" and s["id"] not in used]
-    n_ai = mmr_select(news_ai, q["news_ai"], "news", lam)
-    n_biz = mmr_select(news_biz, q["news_biz"], "news", lam,
+    f_ai = sum(1 for s in forced if s["lane"] == "ai")
+    f_biz = len(forced) - f_ai
+    n_ai = mmr_select(news_ai, max(0, q["news_ai"] - f_ai), "news", lam)
+    n_biz = mmr_select(news_biz, max(0, q["news_biz"] - f_biz), "news", lam,
                        seen=[c["simhash"] for c in n_ai if c["simhash"] is not None])
-    news = n_ai + n_biz
-    news.sort(key=lambda c: -c["lanes"]["news"]["final"])
+    # 直通挤占的是名额而不是额外体量：总量恒为 news_total。
+    news = (forced + n_ai + n_biz)[: q["news_total"]]
+    news.sort(key=lambda c: (0 if c.get("must_include") else 1,
+                             -c["lanes"]["news"]["final"]))
 
     buckets = Counter(c["time_bucket"] for c in assigned + news if c["time_bucket"])
     return {"insights": assigned, "news": news, "explore": explore,
-            "evergreen": ever_pick, "rejected": rejected,
+            "evergreen": ever_pick, "rejected": rejected, "must": must,
             "pool": {"fresh": len(fresh), "evergreen": len(evergreen),
                      "ai": len(ai_pool), "biz": len(biz_pool),
                      "rejected": len(rejected)},
@@ -559,7 +699,8 @@ def write_shortlist(conn, sel: dict, path: str) -> None:
              ("id", "tier", "title", "source", "source_tier", "url", "lane",
               "weight_lane", "best_lane", "tags", "category", "published_at",
               "age_days", "time_bucket", "word_count", "auto_pass", "paywalled",
-              "paywall_resolution", "is_explore")}
+              "paywall_resolution", "is_explore", "genre", "genre_reason",
+              "topic_reason", "must_include")}
             | {"score": c["lanes"][c["best_lane"]]["final"],
                "features": c["lanes"][c["best_lane"]]["features"]}
             for c in sel["insights"]
@@ -567,7 +708,7 @@ def write_shortlist(conn, sel: dict, path: str) -> None:
         "news": [
             {k: c.get(k) for k in
              ("id", "title", "source", "url", "lane", "published_at",
-              "time_bucket")}
+              "time_bucket", "genre", "must_include")}
             | {"score": c["lanes"]["news"]["final"]}
             for c in sel["news"]
         ],
@@ -595,10 +736,14 @@ def _explain(c: dict) -> None:
         tag.append("公众号直通")
     if c["paywalled"]:
         tag.append("付费墙")
+    if c.get("must_include"):
+        tag.append(f"⭐直通:{c['must_include']}")
     bucket = (f"长青" if c["weight_lane"] == "evergreen"
               else BUCKET_LABEL.get(c.get("time_bucket") or "", "❓无桶"))
     print(f"\n  [{c.get('tier','-')}] {s['final']:.4f} ({ln}) 〔{bucket}〕"
           f"{c['title'][:52]} — {c['source'][:20]} {' '.join(tag)}")
+    print(f"        体裁={c.get('genre','?')}｜{c.get('genre_reason','')[:52]}"
+          + (f"  题材={c.get('topic_reason','')[:40]}" if c.get("topic_reason") else ""))
     feats = s["features"]
     parts = [f"{d[:4]}={feats.get(d,0):.2f}" for d in DIMS if feats.get(d, 0) > 0]
     print(f"        {' '.join(parts)}  affinity={s['affinity']:+.2f}")
@@ -629,6 +774,12 @@ def main() -> int:
     b = sel["buckets"]
     print("时间桶: " + " · ".join(
         f"{BUCKET_LABEL[k]} {b.get(k, 0)}" for k in BUCKET_ORDER))
+    mi = sel.get("must", [])
+    print(f"精品直通: {len(mi)} 条候选 → 洞见 "
+          f"{sum(1 for c in sel['insights'] if c.get('must_include'))} · 新闻 "
+          f"{sum(1 for c in sel['news'] if c.get('must_include'))}")
+    gc = Counter(c.get("genre") for c in sel["insights"])
+    print(f"洞见体裁: {dict(gc)}（应全为 essay）")
     print(f"选出: 洞见 {len(sel['insights'])} 篇"
           f"（AI {sum(1 for c in sel['insights'] if c['lane']=='ai')} / "
           f"商业 {sum(1 for c in sel['insights'] if c['lane']=='biz')} / "
