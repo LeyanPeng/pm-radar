@@ -284,17 +284,26 @@ def biz_topic(rec: dict) -> tuple[bool, str]:
     biz 池只有 182 条而 36氪快讯占 60 条，谁都没拦。
     """
     title = " ".join((rec.get("title") or "").split())
-    blob = f"{title} {rec.get('raw_summary', '')} {(rec.get('body_text') or '')[:2500]}"
-    deny = [t for t in lexicon.BIZ_DENY if t in blob]
+    body = rec.get("body_text") or ""
+    # 白名单只看标题+摘要+正文开头 800 字：再往后就是页脚套话，
+    # 「关注公众号」「扫码加群」会让任何文章命中任何类别。
+    # 黑名单反过来扫得更宽，宁可多拦。
+    blob = f"{title} {rec.get('raw_summary', '')} {body[:800]}"
+    deny = [t for t in lexicon.BIZ_DENY if t in f"{title} {body[:2500]}"]
     if deny:
         return False, f"命中禁区「{'、'.join(deny[:3])}」"
+    low = blob.lower()
     allow = [(k, t) for k, terms in lexicon.BIZ_ALLOW.items()
-             for t in terms if t.lower() in blob.lower()]
+             for t in terms if t.lower() in low]
+    allow += [("科技", t.upper()) for t in lexicon.BIZ_ALLOW_TOKENS
+              if re.search(rf"(?<![a-z0-9]){t}(?![a-z0-9])", low)]
     if allow:
         cats = sorted({k for k, _ in allow})
         return True, f"{'/'.join(cats)}（{'、'.join(t for _, t in allow[:3])}）"
-    if (rec.get("source_key") or "") in lexicon.BIZ_TECH_SOURCES:
-        return True, f"科技/互联网媒体出品（{rec.get('source_key')}），出处即领域"
+    # 出处放行要求它确实是篇文章。Stratechery 的《Vacation: Week of July 27》
+    # 是一条请假通知，靠出处也不该进。
+    if (rec.get("source_key") or "") in lexicon.BIZ_TECH_SOURCES and len(body) > 800:
+        return True, f"窄口径科技媒体出品（{rec.get('source_key')}），出处即领域"
     return False, "不属于互联网/科技/快消/电商/内容娱乐/商业方法论任何一类"
 
 
@@ -603,7 +612,9 @@ def allocate(conn, scored: list[dict], *, verbose: bool = False) -> dict:
                  ][: q["news_total"]]
 
     # --- evergreen lane -----------------------------------------------------
-    ever_pick = mmr_select(evergreen, q["evergreen_max"], "evergreen", lam)
+    # 长青也要过体裁闸：《AI互联网日报》这种聚合稿曾经从这条道绕进洞见。
+    ever_pick = mmr_select([s for s in evergreen if s["genre"] == "essay"],
+                           q["evergreen_max"], "evergreen", lam)
 
     # --- insights: AI 6 / biz 6 --------------------------------------------
     # 只有 essay 体裁进洞见：《氪星晚报》2061 词也是聚合稿，不是长文。
@@ -622,27 +633,50 @@ def allocate(conn, scored: list[dict], *, verbose: bool = False) -> dict:
     seen_hashes += [c["simhash"] for c in ai_pick if c["simhash"] is not None]
     biz_pick = mmr_select(biz_pool, biz_n, "main", lam, seen=seen_hashes)
 
-    insights = must_essay + ever_pick + ai_pick + biz_pick
-    insights.sort(key=lambda c: -c["lanes"][c["best_lane"]]["final"])
+    # 按配额装配，不是先合并再按分数截断。截断会把商业挤光：直通全是 AI，
+    # 排在最前，AI 的分又普遍高于商业，2026-08-03 实测因此得到 10:2。
+    def _fill(cands, cap):
+        out, ids = [], set()
+        for c in cands:
+            if len(out) >= cap:
+                break
+            if c["id"] in ids:
+                continue
+            out.append(c)
+            ids.add(c["id"])
+        return out
+
+    pool_ai = must_essay + [e for e in ever_pick if e["lane"] == "ai"] + ai_pick
+    pool_biz = [e for e in ever_pick if e["lane"] != "ai"] + biz_pick
+    insights = (_fill([c for c in pool_ai if c["lane"] == "ai"], q["insight_ai"])
+                + _fill([c for c in pool_ai if c["lane"] != "ai"]
+                        + pool_biz, q["insight_biz"]))
+    insights.sort(key=lambda c: (0 if c.get("must_include") else 1,
+                                 -c["lanes"][c["best_lane"]]["final"]))
 
     # --- exploration slots: anti-filter-bubble ------------------------------
+    # 探索位必须同 lane 替换，且同样只收 essay。此前它不过滤，
+    # 于是拿两条 AI 换掉两条商业，配额从 6:6 变成 8:4。
     chosen_ids = {c["id"] for c in insights}
-    explore_cands = [
-        s for s in fresh
-        if s["id"] not in chosen_ids
-        and s["lanes"]["main"]["affinity"] < 0
-        and s["lanes"]["main"]["base"] > 0
-    ]
-    explore_cands.sort(key=lambda c: -c["lanes"]["main"]["base"])
-    explore = explore_cands[: q["explore_slots"]]
-    for e in explore:
-        e["is_explore"] = True
-    if explore:
-        # Explore slots replace the weakest picks, they are not extra volume —
-        # and they may never evict a must-include piece.
-        droppable = [c for c in insights if not c.get("must_include")]
-        keep = [c for c in insights if c.get("must_include")]
-        insights = keep + droppable[: max(0, len(droppable) - len(explore))] + explore
+    explore = []
+    for want_lane in ("ai", "biz"):
+        if len(explore) >= q["explore_slots"]:
+            break
+        cands = sorted(
+            (s for s in fresh
+             if s["id"] not in chosen_ids and s["genre"] == "essay"
+             and s["lane"] == want_lane
+             and s["lanes"]["main"]["affinity"] < 0
+             and s["lanes"]["main"]["base"] > 0),
+            key=lambda c: -c["lanes"]["main"]["base"])
+        droppable = [c for c in insights
+                     if c["lane"] == want_lane and not c.get("must_include")]
+        for e in cands[: min(1, len(droppable))]:
+            e["is_explore"] = True
+            insights.remove(droppable[-1])
+            droppable.pop()
+            insights.append(e)
+            explore.append(e)
 
     # --- tiering ------------------------------------------------------------
     # Paywalled items with no open substitute cannot hold tier 1, which promises
@@ -666,7 +700,11 @@ def allocate(conn, scored: list[dict], *, verbose: bool = False) -> dict:
 
     # --- news: AI 10 / biz 10, an even split -------------------------------
     used = {c["id"] for c in assigned}
-    forced = [s for s in must_news if s["id"] not in used]
+    # 直通同样不能吃掉新闻的 10:10。aihot 精选清一色 AI，不设上限就会
+    # 把 20 席全占成 AI（2026-08-03 实测 20:0）。装不下的留到次日。
+    forced_all = [s for s in must_news if s["id"] not in used]
+    forced = (_fill([s for s in forced_all if s["lane"] == "ai"], q["news_ai"])
+              + _fill([s for s in forced_all if s["lane"] != "ai"], q["news_biz"]))
     used |= {s["id"] for s in forced}
     news_ai = [s for s in fresh if s["lane"] == "ai" and s["id"] not in used]
     news_biz = [s for s in fresh if s["lane"] == "biz" and s["id"] not in used]

@@ -291,32 +291,76 @@ def check_mustinclude(conn, date: str) -> tuple[bool, list[str]]:
     ever = {r["article_id"] for r in conn.execute(
         "SELECT article_id FROM published")}
 
-    wanted, missed, excused = [], [], []
+    # 一天只有 12+20 个位置，aihot 精选池却是 7 天窗口上百条 —— 排队是设计，
+    # 不是漏掉。所以只判两件事：
+    #   ① 公众号当日主文必须 100% 进（硬指标，它一天只有一篇）
+    #   ② 简报里不许出现「非直通条目占着位子、同 lane 的直通条目还在排队」
+    lanes = {r["id"]: r["lane"] for r in conn.execute("SELECT id, lane FROM articles")}
+    dig = list(conn.execute(
+        """SELECT g.module, a.id, a.lane, a.source, a.source_key, a.title
+             FROM digests g JOIN articles a ON a.id=g.article_id
+            WHERE g.date=?""", (date,)))
+    is_must = lambda r: bool(score.wechat_account({"source": r["source"]})) or \
+        r["source_key"] == "aihot_selected"
+
+    wechat_missed, queued, excused = [], [], []
     seen_acct = set()
     for r in sorted(rows, key=lambda x: (x["published_at"] or ""), reverse=True):
         acct = score.wechat_account({"source": r["source"]})
         if acct:
             if acct in seen_acct:
-                continue                       # 一天只认最新一篇主文
+                continue                       # 一个号只认一篇当日主文
+            # 已进过的直接算满足；否则这篇就是该号今天的代表，必须有交代。
+            # 不能只看「最新一篇」——它可能昨天就用过了，那样下面这段永远走不到。
+            if r["id"] in in_digest or r["id"] in ever:
+                seen_acct.add(acct)
+                continue
             seen_acct.add(acct)
-            label = f"{acct} 公众号主文"
-        else:
-            label = "aihot 精选"
-        wanted.append(r["id"])
-        if r["id"] in in_digest or r["id"] in ever:
-            continue
-        if r["is_ad"]:
-            excused.append((label, r["title"], "广告"))
-        else:
-            missed.append((label, r["title"], f"未进且无合法理由（正文 {r['bl'] or 0} 字）"))
+            (excused if r["is_ad"] else wechat_missed).append(
+                (f"{acct} 公众号主文", r["title"],
+                 "广告" if r["is_ad"] else f"未进（正文 {r['bl'] or 0} 字）"))
+        elif r["id"] not in in_digest and r["id"] not in ever:
+            if r["is_ad"]:
+                excused.append(("aihot 精选", r["title"], "广告"))
+            else:
+                queued.append((lanes.get(r["id"], "ai"), r["title"]))
 
-    out = [f"   直通候选={len(wanted)} · 已进/进过={len(wanted)-len(missed)-len(excused)}"
-           f" · 广告免除={len(excused)} · {BAD if missed else OK} 漏掉={len(missed)}"]
-    for label, t, why in missed[:10]:
+    # 两种让位都算失败：
+    #   ① 位置给了非直通条目，而同 lane 的直通还在排队
+    #   ② 位置干脆空着，而同 lane 的直通还在排队
+    q = settings()["quota"]
+    cap = {("insight", "ai"): q["insight_ai"], ("insight", "biz"): q["insight_biz"],
+           ("news", "ai"): q["news_ai"], ("news", "biz"): q["news_biz"]}
+    yielded = []
+    for mod in ("insight", "news"):
+        for ln in ("ai", "biz"):
+            waiting = [x for x in queued if x[0] == ln]
+            if not waiting:
+                continue
+            here = [r for r in dig if r["module"] == mod and r["lane"] == ln]
+            filler = [r for r in here if not is_must(r)]
+            if filler:
+                yielded.append((mod, ln, len(waiting), f"给了 {len(filler)} 个"
+                                f"非直通位，例如「{(filler[0]['title'] or '')[:28]}」"))
+            short = cap[(mod, ln)] - len(here)
+            if short > 0:
+                yielded.append((mod, ln, len(waiting),
+                                f"还空着 {short} 个位子（{len(here)}/{cap[(mod, ln)]}）"))
+
+    ok = not wechat_missed and not yielded
+    out = [f"   公众号主文漏掉={len(wechat_missed)} · aihot 排队中={len(queued)}"
+           f" · 广告免除={len(excused)} · 让位给非直通={len(yielded)}"]
+    for label, t, why in wechat_missed[:6]:
         out.append(f"   {BAD} {label}｜{(t or '')[:38]} — {why}")
+    for mod, ln, nw, detail in yielded[:6]:
+        out.append(f"   {BAD} {mod}/{ln}: 还有 {nw} 条直通在排队，却{detail}")
     for label, t, why in excused[:4]:
         out.append(f"   {WARN}{label}｜{(t or '')[:38]} — {why}（合法）")
-    return not missed, out
+    if queued:
+        out.append(f"   排队中的前 3 条（次日仍算新增，直到进过一次）：")
+        for _ln, t in queued[:3]:
+            out.append(f"       {(t or '')[:52]}")
+    return ok, out
 
 
 def check_genre(conn, date: str) -> tuple[bool, list[str]]:
@@ -349,9 +393,14 @@ def check_topics(conn, date: str) -> tuple[bool, list[str]]:
     rows = rows_for(conn, date)
     ins = [r for r in rows if r["module"] == "insight"]
     news = [r for r in rows if r["module"] == "news"]
-    lane = {r["id"]: r for r in conn.execute(
-        "SELECT id, lane FROM articles")} if False else {}
     lanes = {r["id"]: r["lane"] for r in conn.execute("SELECT id, lane FROM articles")}
+
+    def as_rec(r):
+        # source_key matters: biz_topic admits 窄口径科技媒体 on the strength of
+        # the outlet alone. Dropping it here would make the check disagree with
+        # the gate it is supposed to be checking.
+        return {"title": r["title"], "raw_summary": r["raw_summary"] or "",
+                "body_text": r["body_text"] or "", "source_key": r["source_key"]}
 
     def split(items):
         a = sum(1 for r in items if lanes.get(r["id"]) == "ai")
@@ -363,9 +412,7 @@ def check_topics(conn, date: str) -> tuple[bool, list[str]]:
     for r in rows:
         if lanes.get(r["id"]) == "ai":
             continue
-        ok, why = score.biz_topic({
-            "title": r["title"], "raw_summary": r["raw_summary"] or "",
-            "body_text": r["body_text"] or ""})
+        ok, why = score.biz_topic(as_rec(r))
         if not ok:
             deny.append((r["module"], r["title"], why))
 
@@ -384,9 +431,7 @@ def check_topics(conn, date: str) -> tuple[bool, list[str]]:
     for r in rows:
         if lanes.get(r["id"]) == "ai":
             continue
-        ok, why = score.biz_topic({
-            "title": r["title"], "raw_summary": r["raw_summary"] or "",
-            "body_text": r["body_text"] or ""})
+        ok, why = score.biz_topic(as_rec(r))
         if ok:
             out.append(f"   · 非AI [{(r['title'] or '')[:30]}] → {why[:52]}")
     return ratio_ok and news_ok and not deny, out
