@@ -536,14 +536,19 @@ def run(*, only: list[str] | None = None, dry_run: bool = False,
         wechat = [s for s in cdp_srcs if s.needs_permission == "wechat_cdp"]
         chrome = [s for s in cdp_srcs if s.needs_permission == "chrome_cdp"]
         if wechat:
+            # 2026-08-03 起这条的含义变了：公众号正文本身已经能从公开网页拿到
+            # （mp.weixin.qq.com/s/* 直连 200，见 adapters/html_site.wechat_body），
+            # 库里 42/47 篇有全文。CDP 现在只解决「订阅号列表」这一件事 ——
+            # 发现那些只发公众号、官网和 aihot 都没收录的推文。
             db.record_permission_issue(
                 conn, "wechat_cdp",
-                "微信公众号真实推文抓取未开启",
-                "缺少：" + "、".join(s.extra.get("account", s.name) for s in wechat)
-                + " 的公众号原文（目前只有官网版本 / aihot 收录部分）",
-                "在 config/settings.json 把 wechat.cdp_enabled 改为 true，"
-                "并确保 Chrome 已授权远程调试（chrome://inspect/#remote-debugging）"
-                "且已登录微信。注意：公众号对自动化操作检测严格，存在账号风险。",
+                "公众号「订阅列表」未接入（正文已可取，不影响已发现的文章）",
+                "已收录的公众号文章正文抓取正常；缺的是主动发现能力——"
+                + "、".join(s.extra.get("account", s.name) for s in wechat)
+                + " 如果某天只发公众号、官网和 aihot 都没收录，我们就发现不了它",
+                "可选。开启后由 web-access 读订阅号列表：在 config/settings.json 把 "
+                "wechat.cdp_enabled 改为 true。注意公众号对自动化检测严格，存在账号风险；"
+                "不开也不影响正文质量。",
             )
         if chrome:
             db.record_permission_issue(
