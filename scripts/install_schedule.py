@@ -47,6 +47,7 @@ import db
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DAILY_TASK = "PMRadar-Daily"
 RESUME_TASK = "PMRadar-Resume"
+SERVER_TASK = "PMRadar-Server"
 
 TASK_XML = """<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -80,7 +81,7 @@ TASK_XML = """<?xml version="1.0" encoding="UTF-16"?>
     <Hidden>false</Hidden>
     <RunOnlyIfIdle>false</RunOnlyIfIdle>
     <WakeToRun>false</WakeToRun>
-    <ExecutionTimeLimit>PT2H</ExecutionTimeLimit>
+    <ExecutionTimeLimit>{limit}</ExecutionTimeLimit>
     <Priority>7</Priority>
     <RestartOnFailure>
       <Interval>PT15M</Interval>
@@ -109,6 +110,15 @@ LOGON_TRIGGER = """    <LogonTrigger>
       <Delay>PT3M</Delay>
     </LogonTrigger>"""
 
+# 网页服务器：登录 1 分钟后拉起并常驻。没有这条任务时它只是个前台进程，
+# 关掉终端或重启电脑页面就打不开了——这正是 2026-08-03 用户看到
+# 「127.0.0.1 拒绝了我们的连接请求」的原因。
+SERVER_TRIGGER = """    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>{user}</UserId>
+      <Delay>PT1M</Delay>
+    </LogonTrigger>"""
+
 
 def _python() -> str:
     """Prefer pythonw.exe so the scheduled run shows no console window."""
@@ -128,12 +138,15 @@ def _run(cmd: list[str]) -> subprocess.CompletedProcess:
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
-def _register(name: str, desc: str, triggers: str, args: str) -> tuple[bool, str]:
+def _register(name: str, desc: str, triggers: str, args: str,
+              limit: str = "PT2H") -> tuple[bool, str]:
+    """`limit` is ExecutionTimeLimit. The web server needs PT0S (no limit) —
+    at PT2H Windows kills it every two hours and the page goes dead."""
     user = _user()
     xml = TASK_XML.format(
         desc=sx.escape(desc), triggers=triggers.format(user=sx.escape(user)),
         user=sx.escape(user), pythonw=sx.escape(_python()),
-        args=sx.escape(args), cwd=sx.escape(ROOT))
+        args=sx.escape(args), cwd=sx.escape(ROOT), limit=limit)
     path = os.path.join(ROOT, "data", f"_task_{name}.xml")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     # schtasks /XML requires UTF-16 with BOM.
@@ -160,6 +173,12 @@ def install() -> int:
         LOGON_TRIGGER, f'"{script}" --verbose')
     print(f"{'✅' if ok2 else '❌'} {RESUME_TASK} (每次登录 +3 分钟) — {m2}")
 
+    server = os.path.join(ROOT, "scripts", "server.py")
+    ok3, m3 = _register(
+        SERVER_TASK, "PM Radar 本地网页（127.0.0.1:8765），开机登录后常驻",
+        SERVER_TRIGGER, f'"{server}"', limit="PT0S")
+    print(f"{'✅' if ok3 else '❌'} {SERVER_TASK} (登录 +1 分钟，常驻) — {m3}")
+
     if ok1 and ok2:
         print("\n已生效的行为：")
         print("  • 睡眠中不唤醒电脑（WakeToRun=false）")
@@ -185,14 +204,14 @@ def install() -> int:
 
 
 def uninstall() -> int:
-    for name in (DAILY_TASK, RESUME_TASK):
+    for name in (DAILY_TASK, RESUME_TASK, SERVER_TASK):
         res = _run(["schtasks", "/Delete", "/TN", name, "/F"])
         print(f"{'✅' if res.returncode == 0 else '·'} 删除 {name}")
     return 0
 
 
 def status() -> int:
-    for name in (DAILY_TASK, RESUME_TASK):
+    for name in (DAILY_TASK, RESUME_TASK, SERVER_TASK):
         res = _run(["schtasks", "/Query", "/TN", name, "/V", "/FO", "LIST"])
         if res.returncode != 0:
             print(f"❌ {name}: 未注册")
