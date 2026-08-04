@@ -94,6 +94,14 @@ KEY_KINDS = frozenset({"org", "product", "model", "person"})
 
 _TOKEN = re.compile(r"[一-鿿]|[A-Za-z][A-Za-z0-9]*|\d+(?:\.\d+)*")
 
+# 摘要近重复的两道线。定法见 _merge_by_summary 的注释：先量负例分布，
+# 99.9 分位是 0.352，安全线取 0.40（比它更严），不是拍出来的。
+_SUM_LOW = 0.40      # 相似 + 共享具名主体
+_SUM_HIGH = 0.60     # 摘要基本就是同一段，不要求共享主体
+# 弱键组（共享实体 + 时间挨着）还要过的组内相似度线。取得比 _SUM_LOW 松，
+# 因为这里已经有"共享具体实体"这条独立证据了，两条合起来才是判据。
+_WEAK_COHERENCE = 0.18
+
 
 # ---------------------------------------------------------------------------
 # 主体 / 动作 / 客体
@@ -198,7 +206,7 @@ def _load(conn, days: int) -> tuple[list[dict], dict]:
             for r in conn.execute("SELECT * FROM entities")}
     rows = conn.execute(
         "SELECT id, title, url_canonical, source, source_key, source_tier, "
-        "       published_at, body_text, word_count "
+        "       published_at, body_text, word_count, raw_summary, lane "
         "FROM articles WHERE published_at >= datetime('now', ?) "
         "ORDER BY published_at", (f"-{days} days",)).fetchall()
 
@@ -228,8 +236,16 @@ def _load(conn, days: int) -> tuple[list[dict], dict]:
             id=r["id"], title=r["title"] or "", url=r["url_canonical"] or "",
             source=r["source"] or "", source_key=r["source_key"] or "",
             tier=r["source_tier"] or "C", published_at=r["published_at"] or "",
+            lane=r["lane"] or "",
             words=r["word_count"] or 0, has_body=bool(r["body_text"]),
-            keyed=keyed, ents=allset, specific=specific))
+            keyed=keyed, ents=allset, specific=specific,
+            # 摘要词频：第三级合并用。只取前 600 字，后面多是模板尾巴。
+            sm=tokens((r["raw_summary"] or "")[:600]),
+            # 具名主体：org/product/model/person，不含 tech 也不含候选。
+            # 「共享主体」这条判据要的是"讲的是同一批人/公司/产品"，
+            # 候选是一次性碎片，拿它当共享证据等于没有证据。
+            named={e["id"] for e in raw
+                   if (meta.get(e["id"]) or {}).get("kind") in KEY_KINDS}))
     return docs, meta
 
 
@@ -269,6 +285,47 @@ def _primary_specific(d: dict, meta: dict) -> str | None:
     if not cands:
         return None
     return max(cands, key=lambda e: len(e.get("surface") or ""))["id"]
+
+
+def _summary_cos(docs: list[dict]):
+    """返回一个摘要余弦函数，idf 在整个窗口上算一次。"""
+    n = len(docs)
+    df: Counter = Counter()
+    for d in docs:
+        df.update(set(d["sm"]))
+    idf = {t: math.log(n / (1 + k)) + 1.0 for t, k in df.items()}
+
+    def cos(a: Counter, b: Counter) -> float:
+        ks = set(a) & set(b)
+        if not ks:
+            return 0.0
+        num = sum(a[t] * b[t] * idf.get(t, 1.0) ** 2 for t in ks)
+        na = math.sqrt(sum((v * idf.get(t, 1.0)) ** 2 for t, v in a.items()))
+        nb = math.sqrt(sum((v * idf.get(t, 1.0)) ** 2 for t, v in b.items()))
+        return num / (na * nb) if na and nb else 0.0
+    return cos
+
+
+def _split_incoherent(part: list[dict], cos) -> list[list[dict]]:
+    """弱键组再过一道摘要相似度：组内两两都要够像，否则拆开。
+
+    「共享一个实体 + 48 小时内」只能说明在讲同一个东西，说明不了在讲同一件事。
+    Qoder 一周内的黑客松、开源工具、语音智能体是三件事；Robotaxi 下面
+    特斯拉转向灯、Zoox 豁免、特斯拉录制是三件事。这一刀专门拆它们。
+    """
+    if len(part) < 2:
+        return [part]
+    out: list[list[dict]] = []
+    for d in part:
+        placed = False
+        for g in out:
+            if all(cos(d["sm"], m["sm"]) >= _WEAK_COHERENCE for m in g):
+                g.append(d)
+                placed = True
+                break
+        if not placed:
+            out.append([d])
+    return out
 
 
 def _split_by_gap(members: list[dict], max_gap_h: float) -> list[list[dict]]:
@@ -323,9 +380,17 @@ def cluster(docs: list[dict], meta: dict, *, verbose: bool = False) -> dict:
     n_strong = n_weak = 0
     strong_parts: list[tuple[str, int, list[dict]]] = []   # (客体, 组号, 成员)
     weak_parts: list[tuple[str, int, list[dict]]] = []
+    cos_w = _summary_cos(docs)
     for base, members in buckets.items():
         gap = 72.0 if base.startswith("s:") else 48.0
-        for part in _split_by_gap(members, gap):
+        for part0 in _split_by_gap(members, gap):
+          # 弱键（只有"共享同一个具体实体 + 时间挨着"）证据太薄，会把同一个产品
+          # 当周的几件事并成一件：实测 w:qoder 把黑客松、开源工具、语音智能体
+          # 三件事并在一起，w:google_search 并了 5 件。弱键组的组内摘要平均相似度
+          # 中位只有 0.15，而强键组是 0.27，最松的几个是 0.00。
+          # 所以弱键组还要再过一道摘要相似度的完全连接，过不了的拆回单篇。
+          for part in (_split_incoherent(part0, cos_w)
+                       if base.startswith("w:") else [part0]):
             gid = min(d["id"] for d in part)
             for d in part:
                 comp[d["id"]] = gid
@@ -354,6 +419,12 @@ def cluster(docs: list[dict], meta: dict, *, verbose: bool = False) -> dict:
         for sgid, spart in cands:
             g = min(_hours(a["published_at"], b["published_at"])
                     for a in part for b in spart)
+            # 挂靠也要过一致性：客体相同只说明在讲同一个东西。不加这道闸时
+            # 《Google Search 推出 AI Mode 新功能》会把《AI Overviews 占比升至43%》
+            # 和《Reddit CEO 质疑 AI Overviews》一起吸进来——三件不同的事。
+            sims = [cos_w(a["sm"], b["sm"]) for a in part for b in spart]
+            if not sims or sum(sims) / len(sims) < _WEAK_COHERENCE:
+                continue
             if g < best_gap:
                 best, best_gap = sgid, g
         if best is not None and best_gap <= 48:
@@ -361,10 +432,227 @@ def cluster(docs: list[dict], meta: dict, *, verbose: bool = False) -> dict:
                 comp[d["id"]] = best
             n_attach += len(part)
 
+    n_sum = _merge_by_summary(docs, comp, meta)
+    n_dup = _merge_near_duplicate_titles(docs, comp)
+
     if verbose:
         print(f"   键 {len(buckets)} 个 · 强键并 {n_strong} 篇 · 弱键并 {n_weak} 篇"
-              f" · 弱组挂靠 {n_attach} 篇")
+              f" · 弱组挂靠 {n_attach} 篇 · 摘要近重复并 {n_sum} 篇"
+              f" · 标题近重复并 {n_dup} 篇")
     return comp
+
+
+def _merge_near_duplicate_titles(docs: list[dict], comp: dict[int, int]) -> int:
+    """标题归一化后几乎一模一样的，一定是同一件事。
+
+    这是最保守的一条合并判据，之所以到现在才用得上：`fingerprint_text` 原先
+    直接拿原始标题做 shingle，插一个空格就让之后每个 3-gram 全部错位——
+    《AI大厂，打起了“Token奶茶大战”》和它多一个空格的版本汉明距是 16，
+    远在近重复阈值之外。归一化（NFKC + 去空白 + 小写 + 去标点）修好之后是 0。
+
+    汉明距 ≤6 是很紧的一条线，配 72 小时窗口；两两配对不做传递，
+    每篇只认最像的那一篇。
+    """
+    from dedupe import hamming, simhash, normalize_for_hash
+    sz = Counter(comp.values())
+    singles = [d for d in docs if sz[comp[d["id"]]] == 1]
+    if len(singles) < 2:
+        return 0
+    sh = {d["id"]: simhash(normalize_for_hash(d["title"])) for d in singles}
+    pairs = []
+    for i in range(len(singles)):
+        for j in range(i + 1, len(singles)):
+            a, b = singles[i], singles[j]
+            if _hours(a["published_at"], b["published_at"]) > 72:
+                continue
+            h = hamming(sh[a["id"]], sh[b["id"]])
+            if h <= 6:
+                pairs.append((h, a["id"], b["id"]))
+    pairs.sort()
+    taken: set[int] = set()
+    moved = 0
+    for _h, a, b in pairs:
+        if a in taken or b in taken:
+            continue
+        comp[b] = comp[a]
+        taken.update((a, b))
+        moved += 2
+    return moved
+
+
+# ---------------------------------------------------------------------------
+# 第三级：摘要近重复
+# ---------------------------------------------------------------------------
+
+def _is_newsflash(d: dict) -> bool:
+    """快讯型条目：摘要即全文，句式是模板。判据与 collect.py 跳过抓正文的一致。"""
+    u = (d.get("url") or "").lower()
+    return "/newsflashes/" in u or "/bulletindetail/" in u
+
+
+def _is_roundup(d: dict) -> bool:
+    """汇总体：早报、日报、周刊、[AINews] 这类。
+
+    它们是**事件的容器**，不是事件本身。两期不同的日报摘要当然像——都是
+    "今日 AI 要闻若干条"——但它们讲的根本不是同一件事。实测把
+    《[AINews] AI is eating Finance》和《[AINews] Fearing RSI》并成了一件事，
+    两期 BestBlogs 早报也被并到一起。词表用 lexicon 里现成的那份，不另起一套。
+    """
+    from config import lexicon
+    t = (d.get("title") or "").lower()
+    return any(w.lower() in t for w in lexicon.GENRE_ROUNDUP_TITLE)
+
+
+def _merge_by_summary(docs: list[dict], comp: dict[int, int], meta: dict) -> int:
+    """标题各说各话、但摘要几乎是同一段的，并成一件事。
+
+    为什么要有这一级：实体键管不到"换个说法讲同一件事"。实测这两条讲的是
+    同一份联署声明，却一个实体都不共享——
+        《AI 实验室呼吁放缓，但 Amazon 和 SpaceX 仍在加速》
+        《Sam Altman 呼吁放缓 AI 开发，Anthropic 也加入支持》
+    它们的 raw_summary 余弦是 **1.00**（本来就是同一段摘要）。
+
+    阈值是量出来的：先拿"已被强键判成同事件"的对当正例、随机单篇对当负例，
+    负例分布的 99.9 分位是 0.352，所以安全线取 0.40（比它更严）。
+
+    两条判据取其一，不是单看相似度：
+      cos ≥ 0.60                       —— 摘要基本是同一段
+      cos ≥ 0.40 且共享 ≥1 个具名主体   —— 相似且说的是同一批人/公司/产品
+
+    只有相似度这一条会误并 A 股行情快讯：《创业板指涨超3%》《恒指开盘涨0.31%》
+    《交大昂立实施其他风险警示》这类稿子句式高度模板化，摘要天然相似，
+    但它们是彼此无关的三件事。加"共享主体"这一条正是拦它们的。
+
+    **完全连接**：两组要合并，组间每一对都得过阈值，且单组不超过 8 篇。
+    单链只要一条边就并——那正是第一版串出 365 篇巨簇的原因。
+    """
+    sz = Counter(comp.values())
+    # 快讯不参与这一级。36氪 `/newsflashes/` 是模板生成的行情条目
+    # （指数名 + 百分比 + 一句套话），摘要之间天然高度相似，量的是模板重合
+    # 而不是事件相同：实测把《恒指午间休盘跌0.49%》和《A股三大指数午间休盘集体上涨》
+    # 判成一件事（余弦 0.55），《交大昂立风险警示》和《爱丽家居停牌核查》也被判成
+    # 一件事（0.47）。4 组误并的 URL 全是 `/newsflashes/`。
+    # 按 URL 排除而不是按 lane 排除：真正的原因是"这类稿子摘要即全文、句式是模板"，
+    # 不是"商业新闻不能合并"——collect.py 里也是按同一个判据跳过抓正文的。
+    singles = [d for d in docs
+               if sz[comp[d["id"]]] == 1
+               and not _is_newsflash(d) and not _is_roundup(d)]
+    if len(singles) < 2:
+        return 0
+
+    n = len(docs)
+    df: Counter = Counter()
+    for d in docs:
+        df.update(set(d["sm"]))
+    idf = {t: math.log(n / (1 + k)) + 1.0 for t, k in df.items()}
+
+    def cos(a: Counter, b: Counter) -> float:
+        ks = set(a) & set(b)
+        if not ks:
+            return 0.0
+        num = sum(a[t] * b[t] * idf.get(t, 1.0) ** 2 for t in ks)
+        na = math.sqrt(sum((v * idf.get(t, 1.0)) ** 2 for t, v in a.items()))
+        nb = math.sqrt(sum((v * idf.get(t, 1.0)) ** 2 for t, v in b.items()))
+        return num / (na * nb) if na and nb else 0.0
+
+    # 倒排限候选对：只看摘要里 idf 最高的十几个词，不做 O(n²)
+    inv: dict[str, list[int]] = defaultdict(list)
+    for d in singles:
+        for t in sorted(d["sm"], key=lambda t: -idf.get(t, 0.0))[:12]:
+            inv[t].append(d["id"])
+    idx = {d["id"]: d for d in singles}
+    cand: set[tuple[int, int]] = set()
+    for ids in inv.values():
+        if len(ids) > 300:
+            continue
+        for i in range(len(ids)):
+            for j in range(i + 1, len(ids)):
+                cand.add((ids[i], ids[j]) if ids[i] < ids[j] else (ids[j], ids[i]))
+
+    scored: list[tuple[float, int, int]] = []
+    for a, b in cand:
+        da, db_ = idx[a], idx[b]
+        if _hours(da["published_at"], db_["published_at"]) > 72:
+            continue                    # 与强键的时间窗一致，不另立一套
+        v = cos(da["sm"], db_["sm"])
+        if v < _SUM_LOW:
+            continue
+        if v < _SUM_HIGH and not (da["named"] & db_["named"]):
+            continue
+        scored.append((v, a, b))
+    scored.sort(reverse=True)
+    sim = {(a, b): v for v, a, b in scored}
+
+    grp: dict[int, int] = {}
+    members: dict[int, list[int]] = {}
+
+    def ok(xs: list[int], ys: list[int]) -> bool:
+        if len(xs) + len(ys) > 8:
+            return False
+        return all(sim.get((x, y) if x < y else (y, x), 0.0) >= _SUM_LOW
+                   for x in xs for y in ys)
+
+    for v, a, b in scored:
+        ga, gb = grp.get(a), grp.get(b)
+        if ga is None and gb is None:
+            grp[a] = grp[b] = a
+            members[a] = [a, b]
+        elif ga is not None and gb is None:
+            if ok(members[ga], [b]):
+                grp[b] = ga
+                members[ga].append(b)
+        elif ga is None and gb is not None:
+            if ok(members[gb], [a]):
+                grp[a] = gb
+                members[gb].append(a)
+        elif ga != gb and ok(members[ga], members[gb]):
+            for m in members[gb]:
+                grp[m] = ga
+            members[ga] += members[gb]
+            del members[gb]
+
+    moved = 0
+    for g, ms in members.items():
+        root = min(ms)
+        for m in ms:
+            comp[m] = root
+            moved += 1
+
+    # 单篇也可以挂到**已有的多篇事件**上：一篇讲同一件事的稿子，只是标题里
+    # 没有能成键的实体。同样要求完全连接——与该事件每一个成员都过阈值，
+    # 只跟其中一个像不算数。
+    grouped: dict[int, list[dict]] = defaultdict(list)
+    for d in docs:
+        grouped[comp[d["id"]]].append(d)
+    multi = {g: ms for g, ms in grouped.items() if len(ms) > 1}
+    loose = [d for d in docs
+             if len(grouped[comp[d["id"]]]) == 1 and d["sm"]
+             and not _is_newsflash(d) and not _is_roundup(d)]
+    for d in loose:
+        best, best_v = None, 0.0
+        for g, ms in multi.items():
+            if any(_hours(d["published_at"], m["published_at"]) > 72 for m in ms):
+                continue
+            vs = [cos(d["sm"], m["sm"]) for m in ms if m["sm"]]
+            if not vs:
+                continue
+            # 单篇挂到已有事件上用**平均连接**，不是完全连接。
+            # 完全连接要求跟每一个成员都够像，而组越大越不可能——一个 50 篇的
+            # 事件永远吸不进任何东西，这不是严格，是失效。组与组之间的合并
+            # 仍然走完全连接（那里才是连锁风险的来源）；单篇挂靠只挂到唯一
+            # 一个最像的组，不会把两个组连起来。
+            avg = sum(vs) / len(vs)
+            if avg < _SUM_LOW:
+                continue
+            if avg < _SUM_HIGH and not any(d["named"] & m["named"] for m in ms):
+                continue
+            if avg > best_v:
+                best, best_v = g, avg
+        if best is not None:
+            comp[d["id"]] = best
+            multi[best].append(d)
+            moved += 1
+    return moved
 
 
 # ---------------------------------------------------------------------------
@@ -414,6 +702,16 @@ def merge(conn, docs: list[dict], comp: dict[int, int], meta: dict,
         groups[comp[d["id"]]].append(d)
 
     conn.execute("DELETE FROM story_events")
+    # related 也要按窗口清掉再重写。它原先只 INSERT OR IGNORE、从不删，
+    # 反复重跑之后累积到 2943 行（真实关系只有 654 条），里面混着历次
+    # 试验版本留下的错误配对。story_events 每轮重建，related 不跟着重建
+    # 就会和它对不上账。
+    ids = [d["id"] for d in docs]
+    for i in range(0, len(ids), 400):
+        chunk = ids[i:i + 400]
+        q = ",".join("?" * len(chunk))
+        conn.execute(f"DELETE FROM related WHERE article_id IN ({q}) "
+                     f"OR other_id IN ({q})", chunk + chunk)
     n_multi = n_suppressed = 0
     for root, members in groups.items():
         members.sort(key=lambda d: d["published_at"])
@@ -483,13 +781,25 @@ def check(conn, *, days: int = 7) -> int:
     # 把它们也算进来就成了"所有同名文章必须并成一件"，那是错的标准。
     # 所以按动作类筛：动作是 ship 的才算这次发布。成员现查，不写死 id——
     # 把答案抄进考卷，这条检查就永远绿，也就永远不会告诉你聚类坏了。
-    rows = []
+    docs, meta = _load(conn, 30)
+    by_id = {d["id"]: d for d in docs}
+    rows, other = [], []
     for r in conn.execute(
             "SELECT id, title, event_key FROM articles "
             "WHERE published_at >= datetime('now','-30 day') "
             "  AND REPLACE(REPLACE(LOWER(title),' ',''),'-','') LIKE '%qwen3.8max%'"):
-        if action_of(r[1] or "")[0] == "ship":
+        if action_of(r[1] or "")[0] != "ship":
+            continue
+        d = by_id.get(r[0])
+        t = triple(d["keyed"], d["title"], meta) if d else None
+        # 事件的身份是「阿里让 Qwen3.8-Max 面世」。主体不是阿里的稿子讲的是
+        # 别人的事：《OpenCode Go 上线 Qwen3.8 Max》是 OpenCode 加了支持，
+        # 《BestBlogs 早报》是汇总。把它们也要求并进来，等于要求"凡是提到这个
+        # 型号的都算同一件事"——那个标准本身是错的，照它做只会逼出过度合并。
+        if t and t[0] == "alibaba":
             rows.append(tuple(r))
+        else:
+            other.append((r[1], t[0] if t else "?"))
     keys = Counter(r[2] for r in rows)
     top_key, top_n = keys.most_common(1)[0] if keys else (None, 0)
     print(f"(a) Qwen3.8-Max 相关 {len(rows)} 篇 · 落在 {len(keys)} 个事件键")
@@ -507,6 +817,8 @@ def check(conn, *, days: int = 7) -> int:
         ok = False
     else:
         print("    ✅ 全部落在同一个事件键")
+    for t, subj in other:
+        print(f"    · 另有主体为「{subj}」的 {t[:40]} —— 是别人的事，不该并进来")
 
     # (b) 单篇簇占比
     tot = conn.execute(
