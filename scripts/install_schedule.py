@@ -117,6 +117,10 @@ SERVER_TRIGGER = """    <LogonTrigger>
       <Enabled>true</Enabled>
       <UserId>{user}</UserId>
       <Delay>PT1M</Delay>
+      <Repetition>
+        <Interval>PT30M</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
     </LogonTrigger>"""
 
 
