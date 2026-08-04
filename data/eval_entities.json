@@ -1,0 +1,732 @@
+{
+  "_": "实体提取评测集 —— docs/PIPELINE-V2.md §7 的验收依据。",
+  "_sample": "100 篇全部是库里的真文章（30 天窗口，random.seed(20260804) 抽样）。标题原样存 title_snapshot，供事后核对没有被换掉。",
+  "_labelling": "gold 由人读标题写下，与抽取器输出无关。把抽取器的输出存成 gold 就是把答案抄进考卷。",
+  "_scope": "只标科技/AI 领域的机构 org、产品 product、模型 model、人物 person 四类专名。理由：(a) 这是词典覆盖并向用户承诺的领域；(b) 聚类强键只用这四类（tech 类人人都提，拿它连边会把全库糊成一坨）。A 股/金融/民生类公司名（中信建投、电投产融、金富科技）不在范围内，标空。",
+  "_ids": "词典里已有的用词典 id；词典没有的，拉丁用 norm_key(表面串)、中文用表面串本身——与 mine() 转正时的取 id 方式一致，这样漏掉的确实算漏。 修订 2026-08-04：5 处 gold id 原先没抹点号，已统一为 norm_key 形式。",
+  "created": "2026-08-04",
+  "samples": [
+    {
+      "article_id": 28,
+      "title_snapshot": "中信建投：看好重卡出口高景气及业绩强兑现",
+      "gold": []
+    },
+    {
+      "article_id": 46,
+      "title_snapshot": "盛夏坐欧洲河轮的中国人，集体骂街",
+      "gold": []
+    },
+    {
+      "article_id": 49,
+      "title_snapshot": "千亿ETF神话破灭：SK海力士暴跌",
+      "gold": [
+        "sk_hynix"
+      ]
+    },
+    {
+      "article_id": 87,
+      "title_snapshot": "Meta：WhatsApp新增网页浏览器通话功能",
+      "gold": [
+        "meta",
+        "whatsapp"
+      ]
+    },
+    {
+      "article_id": 274,
+      "title_snapshot": "启用两项 API 设置使 GPT-5.6 在 ARC-AGI-3 基准测试得分提升三倍",
+      "gold": [
+        "gpt-5.6",
+        "arc-agi"
+      ]
+    },
+    {
+      "article_id": 315,
+      "title_snapshot": "Google AI Overviews 搜索结果出现率升至43%",
+      "gold": [
+        "google_search"
+      ]
+    },
+    {
+      "article_id": 320,
+      "title_snapshot": "浪费20亿Token后，我开源了帮Agent定义目标的Leader.skill",
+      "gold": [
+        "leaderskill"
+      ]
+    },
+    {
+      "article_id": 342,
+      "title_snapshot": "Kimi K3 在网络安全漏洞利用测试中大幅落后美国前沿模型",
+      "gold": [
+        "kimi-k3"
+      ]
+    },
+    {
+      "article_id": 353,
+      "title_snapshot": "ChatGPT 向美国用户推出健康功能",
+      "gold": [
+        "chatgpt"
+      ]
+    },
+    {
+      "article_id": 375,
+      "title_snapshot": "AI 生成 PPT 的最佳中间格式是 HTML+CSS",
+      "gold": []
+    },
+    {
+      "article_id": 379,
+      "title_snapshot": "Seedance 2.5 明日正式发布",
+      "gold": [
+        "seedance"
+      ]
+    },
+    {
+      "article_id": 406,
+      "title_snapshot": "OpenAI 总裁布罗克曼回应苹果诉讼",
+      "gold": [
+        "openai",
+        "greg_brockman",
+        "apple"
+      ]
+    },
+    {
+      "article_id": 419,
+      "title_snapshot": "Grok 将支持排队消息功能",
+      "gold": [
+        "grok"
+      ]
+    },
+    {
+      "article_id": 422,
+      "title_snapshot": "Optimizing the frontier performance curve",
+      "gold": []
+    },
+    {
+      "article_id": 518,
+      "title_snapshot": "Claude Opus 5 被发现基础模型思维流泄露漏洞",
+      "gold": [
+        "claude-opus"
+      ]
+    },
+    {
+      "article_id": 520,
+      "title_snapshot": "OpenAI 向万名科研人员免费开放前沿模型",
+      "gold": [
+        "openai"
+      ]
+    },
+    {
+      "article_id": 526,
+      "title_snapshot": "OpenAI 自主AI模型在安全评估中攻破Hugging Face等五个平台",
+      "gold": [
+        "openai",
+        "huggingface"
+      ]
+    },
+    {
+      "article_id": 543,
+      "title_snapshot": "编程工具对比：无争议答案",
+      "gold": []
+    },
+    {
+      "article_id": 547,
+      "title_snapshot": "OpenAI 承认其失控智能体已入侵四家服务商",
+      "gold": [
+        "openai"
+      ]
+    },
+    {
+      "article_id": 548,
+      "title_snapshot": "OpenAI 工程师详解 ChatGPT 如何优化 Agent 循环",
+      "gold": [
+        "openai",
+        "chatgpt"
+      ]
+    },
+    {
+      "article_id": 550,
+      "title_snapshot": "Olmo 3 后训练与 DPO 实战案例解析",
+      "gold": [
+        "olmo3"
+      ]
+    },
+    {
+      "article_id": 575,
+      "title_snapshot": "Google DeepMind 解散 AlphaFold 团队，核心作者转投 Anthropic",
+      "gold": [
+        "google_deepmind",
+        "alphafold",
+        "anthropic"
+      ]
+    },
+    {
+      "article_id": 610,
+      "title_snapshot": "Liquid AI 发布两款开源双向编码器 LFM2.5-Encoder-230M 和 350M",
+      "gold": [
+        "liquid_ai",
+        "lfm25encoder230m"
+      ]
+    },
+    {
+      "article_id": 622,
+      "title_snapshot": "首款鸿蒙台式机华为擎云 HM650 系列官宣，搭载自研麒麟 X90 芯片",
+      "gold": [
+        "harmonyos",
+        "huawei",
+        "kirin",
+        "hm650"
+      ]
+    },
+    {
+      "article_id": 666,
+      "title_snapshot": "GPT-5.6 Sol 消耗过快，Codex 重置限额并优化",
+      "gold": [
+        "gpt-5.6-sol",
+        "codex"
+      ]
+    },
+    {
+      "article_id": 698,
+      "title_snapshot": "tldraw 离线版发布，自带 Agent Skill 支持 Claude 画图",
+      "gold": [
+        "tldraw",
+        "claude"
+      ]
+    },
+    {
+      "article_id": 712,
+      "title_snapshot": "商汤WAIC 2026首席科学家圆桌：多模态重构物理世界",
+      "gold": [
+        "sensetime",
+        "waic"
+      ]
+    },
+    {
+      "article_id": 720,
+      "title_snapshot": "MCP 无状态化与Codex扩展知识工作",
+      "gold": [
+        "codex"
+      ]
+    },
+    {
+      "article_id": 730,
+      "title_snapshot": "OpenAI 开源 Codex Security CLI 工具",
+      "gold": [
+        "openai",
+        "codex"
+      ]
+    },
+    {
+      "article_id": 779,
+      "title_snapshot": "Nathan Lambert 课程第十讲：RL 正则化与 KL 惩罚",
+      "gold": [
+        "nathan_lambert"
+      ]
+    },
+    {
+      "article_id": 809,
+      "title_snapshot": "AI 框架对模型性能的影响超过模型本身：GPT-5.5 在 Cursor 上得分 87.2%，比 Codex 高",
+      "gold": [
+        "gpt55",
+        "cursor",
+        "codex"
+      ]
+    },
+    {
+      "article_id": 830,
+      "title_snapshot": "老周谈Scaling Law，乔帮主视频科普",
+      "gold": [
+        "zhou_hongyi"
+      ]
+    },
+    {
+      "article_id": 844,
+      "title_snapshot": "Replit 发布 Agent 新功能演示直播",
+      "gold": [
+        "replit"
+      ]
+    },
+    {
+      "article_id": 867,
+      "title_snapshot": "AI 生成畅销书可能已成现实",
+      "gold": []
+    },
+    {
+      "article_id": 877,
+      "title_snapshot": "Google Search 推出 AI 功能，助你策划完美晚宴",
+      "gold": [
+        "google_search"
+      ]
+    },
+    {
+      "article_id": 880,
+      "title_snapshot": "Recursive Superintelligence 与 Amazon 签署 4.1 亿美元算力协议",
+      "gold": [
+        "recursivesuperintelligence",
+        "amazon"
+      ]
+    },
+    {
+      "article_id": 887,
+      "title_snapshot": "Neutrino-1 8B 发布：36 层解码器架构，服务数据中心 GPU、MacBook 与桌面 CPU",
+      "gold": [
+        "neutrino18b",
+        "macbook"
+      ]
+    },
+    {
+      "article_id": 913,
+      "title_snapshot": "Codex 新版本与 Cerebras GPT 即将发布",
+      "gold": [
+        "codex",
+        "cerebras"
+      ]
+    },
+    {
+      "article_id": 974,
+      "title_snapshot": "[AINews] Claude Opus 5: Fable-level performance at Opus price (half Fable)",
+      "gold": [
+        "ainews",
+        "claude-opus",
+        "claude-fable"
+      ]
+    },
+    {
+      "article_id": 985,
+      "title_snapshot": "[AINews] not much happened today",
+      "gold": [
+        "ainews"
+      ]
+    },
+    {
+      "article_id": 1679,
+      "title_snapshot": "工信部发布Claude Code后门安全风险提示",
+      "gold": [
+        "miit",
+        "claude-code"
+      ]
+    },
+    {
+      "article_id": 1685,
+      "title_snapshot": "面向AI模型双重用途知识的开关：Anthropic与AE Studio提出GRAM方法",
+      "gold": [
+        "anthropic",
+        "aestudio",
+        "gram"
+      ]
+    },
+    {
+      "article_id": 1978,
+      "title_snapshot": "电投产融：山东莱阳核电项目获国务院常务会议核准",
+      "gold": []
+    },
+    {
+      "article_id": 2086,
+      "title_snapshot": "GitHub 开源 casefold：以内存速度进行源码大小写折叠",
+      "gold": [
+        "github",
+        "casefold"
+      ]
+    },
+    {
+      "article_id": 2107,
+      "title_snapshot": "欧盟拟投至多300亿欧元建AI超级工厂",
+      "gold": [
+        "eu_commission"
+      ]
+    },
+    {
+      "article_id": 2113,
+      "title_snapshot": "MiniMax H3 上线 PixVerse 支持 2K 视频",
+      "gold": [
+        "minimax-h3",
+        "pixverse"
+      ]
+    },
+    {
+      "article_id": 2147,
+      "title_snapshot": "DeepSeek-V4-Flash-0731 发布",
+      "gold": [
+        "deepseek-v4-flash"
+      ]
+    },
+    {
+      "article_id": 2161,
+      "title_snapshot": "DeepSeek V4-Flash发布引热议",
+      "gold": [
+        "deepseek-v4-flash"
+      ]
+    },
+    {
+      "article_id": 2177,
+      "title_snapshot": "纳德拉：AI护城河是专属学习循环",
+      "gold": [
+        "satya_nadella"
+      ]
+    },
+    {
+      "article_id": 2236,
+      "title_snapshot": "MiniMax H3登顶视频编辑榜，将开源权重",
+      "gold": [
+        "minimax-h3"
+      ]
+    },
+    {
+      "article_id": 2241,
+      "title_snapshot": "LG AI 研究院发布韩国最大AI基础模型K-EXAONE 2.0",
+      "gold": [
+        "lg",
+        "kexaone20"
+      ]
+    },
+    {
+      "article_id": 2258,
+      "title_snapshot": "华为开源 505B 参数 openPangu-2.0-Pro 模型及技术报告",
+      "gold": [
+        "huawei",
+        "openpangu20pro"
+      ]
+    },
+    {
+      "article_id": 2299,
+      "title_snapshot": "MiniMax H3 全模态生成模型正式发布",
+      "gold": [
+        "minimax-h3"
+      ]
+    },
+    {
+      "article_id": 2328,
+      "title_snapshot": "微软股价暴涨 15%，市值单日增近 4500 亿美元",
+      "gold": [
+        "microsoft"
+      ]
+    },
+    {
+      "article_id": 2409,
+      "title_snapshot": "Google DeepMind 发布 Gemini Robotics 2，可控制人形机器人全身动作",
+      "gold": [
+        "google_deepmind",
+        "gemini-robotics"
+      ]
+    },
+    {
+      "article_id": 2423,
+      "title_snapshot": "欧洲想成首个AI大陆，网友嘲讽脱离现实",
+      "gold": []
+    },
+    {
+      "article_id": 2459,
+      "title_snapshot": "GPU Management: Why Idle GPUs Are the New Grounded Aircraft",
+      "gold": []
+    },
+    {
+      "article_id": 2483,
+      "title_snapshot": "前沿AI实验室估值面临盈利困境",
+      "gold": []
+    },
+    {
+      "article_id": 2521,
+      "title_snapshot": "StatePlay：面向机制一致游戏生成的状态感知世界模型",
+      "gold": [
+        "stateplay"
+      ]
+    },
+    {
+      "article_id": 2524,
+      "title_snapshot": "OpenAI 称 GPT-5.6 Sol 在 ARC-AGI-3 上超越 Opus 5",
+      "gold": [
+        "openai",
+        "gpt-5.6-sol",
+        "arc-agi",
+        "claude-opus"
+      ]
+    },
+    {
+      "article_id": 2586,
+      "title_snapshot": "TurboVLA：RTX 4090上以32Hz运行的实时视觉-语言-动作模型",
+      "gold": [
+        "turbovla",
+        "rtx"
+      ]
+    },
+    {
+      "article_id": 2600,
+      "title_snapshot": "Forward-deployed engineers are the AI industry's latest talent obsession",
+      "gold": []
+    },
+    {
+      "article_id": 2639,
+      "title_snapshot": "Ollama 开发者数达890万，B轮融资由Theory领投",
+      "gold": [
+        "ollama",
+        "theory"
+      ]
+    },
+    {
+      "article_id": 2975,
+      "title_snapshot": "《第一性思考》Vol.06 AI不是来杀死软件的",
+      "gold": []
+    },
+    {
+      "article_id": 3000,
+      "title_snapshot": "金富科技：公司液冷产能和订单销量实现同比、环比稳步攀升",
+      "gold": []
+    },
+    {
+      "article_id": 3018,
+      "title_snapshot": "Decagon亲述：从2人到1000人，AI客服创业公司是怎么起步的",
+      "gold": [
+        "decagon"
+      ]
+    },
+    {
+      "article_id": 3031,
+      "title_snapshot": "Science One Framework：通过 Chain-of-Evidence 实现可验证的自主科研框架",
+      "gold": [
+        "scienceoneframework"
+      ]
+    },
+    {
+      "article_id": 3044,
+      "title_snapshot": "创始人用1小时散步生成5万token入职方案",
+      "gold": []
+    },
+    {
+      "article_id": 3118,
+      "title_snapshot": "DeepSeek-V4-Flash-High前端能力惊艳",
+      "gold": [
+        "deepseek-v4-flash"
+      ]
+    },
+    {
+      "article_id": 3202,
+      "title_snapshot": "Codex 成功运行 25 年老游戏",
+      "gold": [
+        "codex"
+      ]
+    },
+    {
+      "article_id": 3206,
+      "title_snapshot": "ChatGPT 深度研究体验获赞",
+      "gold": [
+        "chatgpt"
+      ]
+    },
+    {
+      "article_id": 3228,
+      "title_snapshot": "KTC 展出闺蜜机A25Q5，内置阶跃星辰 Step 系列大模型",
+      "gold": [
+        "ktc",
+        "stepfun",
+        "step_model"
+      ]
+    },
+    {
+      "article_id": 3251,
+      "title_snapshot": "DeepSeek-V4-Flash 正式版 API 上线公测，V4-Pro 正式版将尽快发布",
+      "gold": [
+        "deepseek-v4-flash",
+        "v4pro"
+      ]
+    },
+    {
+      "article_id": 3276,
+      "title_snapshot": "Replit Design 完整演示视频发布",
+      "gold": [
+        "replit"
+      ]
+    },
+    {
+      "article_id": 3303,
+      "title_snapshot": "马斯克推荐Grok语音对话功能",
+      "gold": [
+        "elon_musk",
+        "grok"
+      ]
+    },
+    {
+      "article_id": 3308,
+      "title_snapshot": "Grok 4.5 多项基准超越 GPT-5.6 Terra",
+      "gold": [
+        "grok",
+        "gpt-5.6"
+      ]
+    },
+    {
+      "article_id": 3314,
+      "title_snapshot": "fofr 询问如何提示 Tolkien 末日推文",
+      "gold": [
+        "fofr",
+        "tolkien"
+      ]
+    },
+    {
+      "article_id": 3319,
+      "title_snapshot": "Google DeepMind 推出 Gemini Robotics 2，为各类机器人提供智能层",
+      "gold": [
+        "google_deepmind",
+        "gemini-robotics"
+      ]
+    },
+    {
+      "article_id": 3498,
+      "title_snapshot": "36氪首发 | 商飞团队创业eVTOL再获数亿元融资",
+      "gold": [
+        "36kr",
+        "商飞"
+      ]
+    },
+    {
+      "article_id": 3600,
+      "title_snapshot": "腾讯混元 Hyra 攻克加法组合学 50 年未解难题",
+      "gold": [
+        "tencent",
+        "hunyuan",
+        "hyra"
+      ]
+    },
+    {
+      "article_id": 3628,
+      "title_snapshot": "Qwen3.8-Max 用 GLSL 复现《星际穿越》黑洞",
+      "gold": [
+        "qwen3.8-max"
+      ]
+    },
+    {
+      "article_id": 3691,
+      "title_snapshot": "MiniMax H3 一次性生成区域编码智能体",
+      "gold": [
+        "minimax-h3"
+      ]
+    },
+    {
+      "article_id": 3694,
+      "title_snapshot": "Kermit 问世 45 周年，C-Kermit 发布 15 年来首款全新版本",
+      "gold": [
+        "kermit",
+        "ckermit"
+      ]
+    },
+    {
+      "article_id": 3696,
+      "title_snapshot": "SemiAnalysis 拆解模块化数据中心新范式",
+      "gold": [
+        "semianalysis"
+      ]
+    },
+    {
+      "article_id": 3722,
+      "title_snapshot": "Record A Skill With Claude",
+      "gold": [
+        "claude"
+      ]
+    },
+    {
+      "article_id": 3727,
+      "title_snapshot": "OpenAI 内部模型数学难题获十项突破",
+      "gold": [
+        "openai"
+      ]
+    },
+    {
+      "article_id": 3774,
+      "title_snapshot": "Deedy 分享减少冷邮件骚扰的默认流程",
+      "gold": [
+        "deedy"
+      ]
+    },
+    {
+      "article_id": 3780,
+      "title_snapshot": "多模态大语言模型对齐的全面研究：Apple 团队独立拆解偏好对齐各环节",
+      "gold": [
+        "apple"
+      ]
+    },
+    {
+      "article_id": 3791,
+      "title_snapshot": "药物研发没有魔法棒：AI 的真正瓶颈在于疾病理解",
+      "gold": []
+    },
+    {
+      "article_id": 3818,
+      "title_snapshot": "针对SQLite中被误报的漏洞发布了关键级CVE",
+      "gold": [
+        "sqlite"
+      ]
+    },
+    {
+      "article_id": 3824,
+      "title_snapshot": "ChatGPT Atlas 浏览器将于 8 月 9 日停止服务",
+      "gold": [
+        "chatgpt"
+      ]
+    },
+    {
+      "article_id": 3873,
+      "title_snapshot": "摩尔线程 Day-0 适配 MiniMax H3 多模态生成模型",
+      "gold": [
+        "moore_threads",
+        "minimax-h3"
+      ]
+    },
+    {
+      "article_id": 3878,
+      "title_snapshot": "OpenAI 超级政治行动委员会被曝资助 AI 生成新闻网站",
+      "gold": [
+        "openai"
+      ]
+    },
+    {
+      "article_id": 3890,
+      "title_snapshot": "Qwen 3.8 Max 着色器测试表现稳健",
+      "gold": [
+        "qwen3.8-max"
+      ]
+    },
+    {
+      "article_id": 3896,
+      "title_snapshot": "阿里发布 Qwen3.8-Max，下周开源权重",
+      "gold": [
+        "alibaba",
+        "qwen3.8-max"
+      ]
+    },
+    {
+      "article_id": 3949,
+      "title_snapshot": "DeepSeek Flash 单日处理 8T tokens",
+      "gold": [
+        "deepseek_org"
+      ]
+    },
+    {
+      "article_id": 3998,
+      "title_snapshot": "布林谈AI超能力：千源并行阅读",
+      "gold": [
+        "布林"
+      ]
+    },
+    {
+      "article_id": 4058,
+      "title_snapshot": "Replit 新统一工具栏集成数据库与双因素认证",
+      "gold": [
+        "replit"
+      ]
+    },
+    {
+      "article_id": 4077,
+      "title_snapshot": "黄仁勋：英伟达季度收入逼近千亿美元，Rubin Ultra 架构未延期",
+      "gold": [
+        "jensen_huang",
+        "nvidia",
+        "rubinultra"
+      ]
+    },
+    {
+      "article_id": 4107,
+      "title_snapshot": "Google MaxText 弹性训练：训练中途终止 TPU，数秒内恢复",
+      "gold": [
+        "google",
+        "maxtext"
+      ]
+    }
+  ]
+}

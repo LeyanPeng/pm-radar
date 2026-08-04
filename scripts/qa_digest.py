@@ -556,7 +556,94 @@ def check_affinity(conn, _date: str) -> tuple[bool, list[str]]:
     return n > 0, out
 
 
+def check_cluster(conn, _date: str) -> tuple[bool, list[str]]:
+    """事件聚类有没有真的接上打分。
+
+    只有一条是硬指标：**corroboration 非零覆盖率 ≥90%**。
+    改造前是 17/2315 = 0.7%——「几家在报道」这条最强的重要度信号 99% 的时间
+    返回 0，所有排序都建立在一个常数 0 上。这条掉下去，说明 cluster 阶段
+    没跑、或者被排到了 score 之后。
+
+    另外两条只报数不判定，留给人看聚类是不是过度合并了：
+    最大事件的篇数、跨天数。一个 300 篇跨 26 天的事件一定是错的。
+    """
+    import json
+    out: list[str] = []
+    tot = conn.execute(
+        "SELECT COUNT(*) FROM articles WHERE published_at >= "
+        "datetime('now','-7 day')").fetchone()[0]
+    if not tot:
+        return True, ["  近 7 天无文章，跳过"]
+
+    src = {}
+    for r in conn.execute("SELECT member_ids, n_sources FROM story_events"):
+        try:
+            for aid in json.loads(r["member_ids"] or "[]"):
+                src[aid] = r["n_sources"] or 1
+        except (TypeError, ValueError):
+            continue
+    have = conn.execute(
+        "SELECT COUNT(*) FROM articles WHERE published_at >= datetime('now','-7 day')"
+        "  AND (id IN (SELECT value FROM json_each(?)) "
+        "       OR (aihot_source_count IS NOT NULL AND aihot_source_count > 0))",
+        (json.dumps(list(src)),)).fetchone()[0]
+    cov = have / tot
+    out.append(f"  corroboration 非零覆盖 {have}/{tot} = {cov:.1%}"
+               f"（门槛 ≥90%，改造前 0.7%）")
+    ok = cov >= 0.90
+    if not ok:
+        out.append("  ⚠️ 最可能的原因：daily.py 的 cluster 阶段没跑，"
+                   "或者被排到了 score 之后")
+
+    # 过度合并的守卫。只看覆盖率是防不住它的——把两件事焊成一件，覆盖率反而
+    # 更好看，而 n_sources 会被灌水，那是新公式里权重最高的一维。
+    # 判据是结构性的而不是拍个篇数上限：**一个事件的成员应当共享同一个具体对象**。
+    # 把强键退化成只用主体做反向验证时，出现过一个 136 篇、跨 7 天的
+    # 「OpenAI 什么都算」巨簇，成员里 Kimi、DeepSeek、微软语音混在一起，
+    # 没有任何一个具体实体能覆盖多数成员——这条就是拿来抓它的。
+    incoherent = []
+    for r in conn.execute(
+            "SELECT key, n_articles, member_ids, title FROM story_events "
+            "WHERE n_articles >= 10"):
+        try:
+            ids = json.loads(r["member_ids"] or "[]")
+        except (TypeError, ValueError):
+            continue
+        if not ids:
+            continue
+        q = ",".join("?" * len(ids))
+        hits = conn.execute(
+            f"SELECT entity_id, COUNT(*) c FROM article_entities "
+            f"WHERE article_id IN ({q}) AND in_title=1 AND kind != 'tech' "
+            f"GROUP BY entity_id ORDER BY c DESC LIMIT 1", ids).fetchone()
+        share = (hits["c"] / len(ids)) if hits else 0.0
+        if share < 0.60:
+            incoherent.append((r["key"], r["n_articles"], share,
+                               (r["title"] or "")[:38]))
+    out.append(f"  大事件（≥10 篇）主题一致：不合格 {len(incoherent)} 个"
+               f"（门槛：最常见实体要覆盖 ≥60% 成员）")
+    for k, n, sh, t in incoherent[:5]:
+        out.append(f"     ❌ {k} {n} 篇，最常见实体只覆盖 {sh:.0%} — {t}")
+    ok = ok and not incoherent
+
+    big = conn.execute(
+        "SELECT key, n_articles, n_sources, first_seen, last_seen, title "
+        "FROM story_events ORDER BY n_articles DESC LIMIT 3").fetchall()
+    for r in big:
+        span = (r["last_seen"] or "")[:10] + "→" + (r["first_seen"] or "")[:10]
+        out.append(f"  最大事件 {r['n_articles']} 篇 / {r['n_sources']} 源 "
+                   f"[{span}] {(r['title'] or '')[:40]}")
+    single = conn.execute(
+        "SELECT COUNT(*) FROM story_events WHERE n_articles=1").fetchone()[0]
+    nev = conn.execute("SELECT COUNT(*) FROM story_events").fetchone()[0]
+    if nev:
+        out.append(f"  单篇事件占比 {single}/{nev} = {single / nev:.1%}"
+                   f"（改造前 99.7%；参考值，不判定，理由见 BLOCKED.md）")
+    return ok, out
+
+
 CHECKS = {
+    "cluster": ("事件聚类接进打分", check_cluster),
     "bodies": ("精品有没有原文", check_bodies),
     "fresh-bodies": ("前一日新采的有没有原文", check_fresh_bodies),
     "mustinclude": ("精品直通", check_mustinclude),

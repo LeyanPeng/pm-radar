@@ -149,8 +149,40 @@ def popularity(row, norms: dict) -> float:
     return max(parts)
 
 
-def corroboration(row) -> float:
-    sc = row["aihot_source_count"]
+def event_sources(conn) -> dict[int, int]:
+    """{article_id: 这篇所属事件的独立信源数}。
+
+    改造前 corroboration 只认 aihot 自带的 `aihot_source_count`，7 天 2315 篇里
+    只有 17 篇有值——覆盖率 0.7%，等于「几家在报道」这条最强的重要度信号
+    99% 的时间返回 0。现在从事件表来，全量覆盖。
+    """
+    import json
+    out: dict[int, int] = {}
+    try:
+        rows = conn.execute("SELECT member_ids, n_sources FROM story_events")
+    except Exception:
+        return out                      # 事件阶段还没跑过，退回旧口径
+    for r in rows:
+        try:
+            ids = json.loads(r["member_ids"] or "[]")
+        except (TypeError, ValueError):
+            continue
+        n = r["n_sources"] or 1
+        for aid in ids:
+            out[aid] = n
+    return out
+
+
+def corroboration(row, ev_sources: dict[int, int] | None = None) -> float:
+    """几家独立信源在讲这件事。
+
+    取事件级独立信源数与 aihot 自报数的较大值：前者是我们自己按 URL 域名
+    （x.com 细到 @handle）数出来的，覆盖全量；后者只有极少数条目有，但它数的是
+    aihot 上游的更大盘子，有值时通常更高。两者都不是对方的子集，取大不取新。
+    """
+    sc = row["aihot_source_count"] or 0
+    if ev_sources:
+        sc = max(sc, ev_sources.get(row["id"], 0))
     sig = row["aihot_signal_count"]
     if not sc:
         return 0.0
@@ -433,6 +465,7 @@ def score_rows(conn, *, verbose: bool = False) -> list[dict]:
     tier_scores = cfg["source_tier_scores"]
     norms = source_norms(conn)
     aff = load_affinity(conn)
+    ev_src = event_sources(conn)
     beta = coldstart_beta(conn, cfg)
     weights = {ln: active_weights(conn, ln, cfg)
                for ln in ("main", "news", "evergreen")}
@@ -461,7 +494,7 @@ def score_rows(conn, *, verbose: bool = False) -> list[dict]:
             "source_authority": source_authority(row, tier_scores),
             "depth": depth_of(row),
             "popularity": popularity(row, norms),
-            "corroboration": corroboration(row),
+            "corroboration": corroboration(row, ev_src),
             "novelty": novelty(row, pub_hashes),
             "evergreen": evergreen_value(row, age),
         }

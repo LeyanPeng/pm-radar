@@ -32,8 +32,12 @@ import powerguard
 # 的条目入库时只有 60-150 字的二手摘要——顺序反了的话，精品的深度分永远是用摘要
 # 算出来的近零值，后面所有筛选都建立在错的分上。2026-08-03 卡兹克发的两篇正是
 # 这么被埋掉的。
-STAGES = ("collect", "bodies", "quality", "ads", "paywall", "dedupe", "score",
-          "stage_digest")
+# `entities` / `cluster` 排在 `dedupe` 之后、`score` 之前。
+# corroboration（几家在报道）现在读的是事件表的独立信源数，事件没算出来的话
+# 这一维就退回旧口径——7 天 2315 篇里只有 17 篇有值，等于最强的重要度信号
+# 99% 的时间是 0。顺序错了不报错，只是静默地把分算错。
+STAGES = ("collect", "bodies", "quality", "ads", "paywall", "dedupe",
+          "entities", "cluster", "score", "stage_digest")
 
 
 def today_bj() -> str:
@@ -179,6 +183,22 @@ def _run_stage(conn, st: str, date: str, verbose: bool) -> int:
         import dedupe
         s = dedupe.run(conn, verbose=verbose)
         return s["near_dup_collapsed"] + s["published_blocked"]
+
+    if st == "entities":
+        import entities
+        entities.build(conn)
+        s = entities.run(conn, days=30, verbose=verbose)
+        m = entities.mine(conn, days=30)
+        print(f"     实体 {s['links']} 条链接 · 命中 {s['with_entity']}/{s['articles']} 篇"
+              f" · 新转正 {m['promoted']} 个")
+        return s["links"]
+
+    if st == "cluster":
+        import events
+        s = events.run(conn, days=7, verbose=verbose)
+        print(f"     {s['docs']} 篇 -> {s['events']} 个事件"
+              f"（多篇 {s['multi']} 个，压下复述 {s['suppressed']} 篇）")
+        return s["events"]
 
     if st == "score":
         import score

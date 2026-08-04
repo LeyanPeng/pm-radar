@@ -60,6 +60,7 @@ DDL = [
         paywalled           INTEGER DEFAULT 0,
         paywall_resolution  TEXT,          -- open_alt | mp_repost | secondhand | summary_only
         cluster_id          TEXT,
+        event_key           TEXT,          -- 事件聚类的归属，见 PIPELINE-V2 §9
         simhash             INTEGER,
         features_json       TEXT,
         base_score          REAL,
@@ -141,6 +142,57 @@ DDL = [
         PRIMARY KEY (article_id, other_id)
     )
     """,
+    # --- 事实层（docs/PIPELINE-V2.md §2）。一期只用 entities / article_entities /
+    #     events；facts 与 annotations 是二期的，先不建，免得留下永远是空的表。
+    """
+    CREATE TABLE IF NOT EXISTS entities (
+        id          TEXT PRIMARY KEY,   -- 归一键，聚类强键的一部分，改它等于改历史
+        display     TEXT,
+        kind        TEXT,               -- org | product | model | person | tech
+        parent      TEXT,               -- 子公司/产品归属，聚合佐证时往上找
+        latin       TEXT,               -- JSON: norm_key 形式的拉丁别名
+        cjk         TEXT,               -- JSON: 原样小写的中文别名
+        latin_raw   TEXT,               -- JSON: 拉丁别名的原始写法，用来判单词/多词
+        df          INTEGER DEFAULT 0,
+        origin      TEXT,               -- seed | mined | llm
+        first_seen  TEXT,
+        last_seen   TEXT
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_entities_df ON entities(df)",
+    """
+    CREATE TABLE IF NOT EXISTS article_entities (
+        article_id  INTEGER NOT NULL,
+        entity_id   TEXT NOT NULL,
+        kind        TEXT,
+        hits        INTEGER DEFAULT 1,
+        in_title    INTEGER DEFAULT 0,
+        surface     TEXT,
+        offset      INTEGER,
+        PRIMARY KEY (article_id, entity_id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_ae_ent ON article_entities(entity_id)",
+    # 叫 story_events 而不是 PIPELINE-V2 §2 写的 events —— `events` 这个名字
+    # 早就被用户反馈台账占了（impression/click/favorite/dismiss，495 行，
+    # affinity 学习的输入）。`CREATE TABLE IF NOT EXISTS` 撞名时是静默不做事的，
+    # 照规格原样建会让后面的 ALTER TABLE 往反馈台账上加列。规格已记 BLOCKED.md。
+    """
+    CREATE TABLE IF NOT EXISTS story_events (
+        key             TEXT PRIMARY KEY,
+        lead_article_id INTEGER,
+        title           TEXT,
+        member_ids      TEXT,           -- JSON list
+        n_articles      INTEGER,
+        n_sources       INTEGER,        -- 独立信源数 ← 真正的 corroboration
+        n_tier_s        INTEGER,
+        tier            TEXT,           -- strong | mid | weak，命名用的是哪级键
+        first_seen      TEXT,
+        last_seen       TEXT,
+        updated         TEXT
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_story_events_seen ON story_events(last_seen)",
     """
     CREATE TABLE IF NOT EXISTS runs (
         id         INTEGER PRIMARY KEY AUTOINCREMENT,
