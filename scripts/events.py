@@ -250,16 +250,25 @@ def _hours(a: str, b: str) -> float:
 def _primary_specific(d: dict, meta: dict) -> str | None:
     """这篇标题里最具体的那个实体，用作无动作词时的事件键。
 
-    取"最具体"而不是"第一个"：df 越低越具体。`OpenAI 发布 GPT-5.6` 里
-    GPT-5.6 比 OpenAI 具体得多，拿 OpenAI 当键会把这家公司一个月的新闻并成一件事。
+    **词典实体优先于候选实体。** 候选是模式层临时挖出来的，不在 entities 表里，
+    df 取不到就默认 0——而排序键是"df 越小越具体"，于是候选永远压过词典实体。
+    实测 89 篇被这么劫持：
+        《80张RTX 5090跑通Kimi K3，速度20 tok/s》 键成了 `tok`（来自 "20 tok/s"）
+        《Opus 5 用 Three.js 一次生成飞行模拟器》  键成了 `threejs` 而不是 claude-opus
+    键在一次性的碎片上，这篇就注定是个单篇事件，谁也并不进来。
+
+    词典实体之间才比 df：`OpenAI 发布 GPT-5.6` 里 GPT-5.6 比 OpenAI 具体得多，
+    拿 OpenAI 当键会把这家公司一个月的新闻并成一件事。
     """
-    cands = [e for e in d["keyed"]
+    known = [e for e in d["keyed"]
              if (meta.get(e["id"]) or {}).get("kind") in ("model", "product")]
-    cands += [e for e in d["keyed"] if e["id"] in d["specific"]]
+    if known:
+        return min(known, key=lambda e: ((meta.get(e["id"]) or {}).get("df", 0),
+                                         -len(e.get("surface") or "")))["id"]
+    cands = [e for e in d["keyed"] if e["id"] in d["specific"]]
     if not cands:
         return None
-    return min(cands, key=lambda e: ((meta.get(e["id"]) or {}).get("df", 0),
-                                     -len(e.get("surface") or "")))["id"]
+    return max(cands, key=lambda e: len(e.get("surface") or ""))["id"]
 
 
 def _split_by_gap(members: list[dict], max_gap_h: float) -> list[list[dict]]:
