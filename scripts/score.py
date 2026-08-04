@@ -285,21 +285,44 @@ def biz_topic(rec: dict) -> tuple[bool, str]:
     """
     title = " ".join((rec.get("title") or "").split())
     body = rec.get("body_text") or ""
-    # 白名单只看标题+摘要+正文开头 800 字：再往后就是页脚套话，
-    # 「关注公众号」「扫码加群」会让任何文章命中任何类别。
-    # 黑名单反过来扫得更宽，宁可多拦。
-    blob = f"{title} {rec.get('raw_summary', '')} {body[:800]}"
-    deny = [t for t in lexicon.BIZ_DENY if t in f"{title} {body[:2500]}"]
-    if deny:
-        return False, f"命中禁区「{'、'.join(deny[:3])}」"
-    low = blob.lower()
-    allow = [(k, t) for k, terms in lexicon.BIZ_ALLOW.items()
+    summary = rec.get("raw_summary", "")
+
+    def _hits(text: str):
+        low = text.lower()
+        h = [(k, t) for k, terms in lexicon.BIZ_ALLOW.items()
              for t in terms if t.lower() in low]
-    allow += [("科技", t.upper()) for t in lexicon.BIZ_ALLOW_TOKENS
+        h += [("科技", t.upper()) for t in lexicon.BIZ_ALLOW_TOKENS
               if re.search(rf"(?<![a-z0-9]){t}(?![a-z0-9])", low)]
-    if allow:
-        cats = sorted({k for k, _ in allow})
-        return True, f"{'/'.join(cats)}（{'、'.join(t for _, t in allow[:3])}）"
+        return h
+
+    def _ok(h):
+        return True, (f"{'/'.join(sorted({k for k, _ in h}))}"
+                      f"（{'、'.join(t for _, t in h[:3])}）")
+
+    # 判据是「这篇文章是关于什么」，不是「它提到过什么」——标题说了算。
+    # 之前按正文前 2500 字扫黑名单，结果《光刻机简史：一束光如何走了六十九年》
+    # 因为文中顺带提了一句「股价」被毙，《奈飞拟斥资2亿美元获得女足世界杯
+    # 转播权》也一样。中文商业报道几乎不可能通篇不出现一个财经词。
+    title_deny = [t for t in lexicon.BIZ_DENY if t in title]
+    if title_deny:
+        return False, f"标题即财经/民生题材「{'、'.join(title_deny[:3])}」"
+
+    th = _hits(title)
+    if th:
+        return _ok(th)
+
+    # 标题没表态时才看正文，且要求黑名单词成规模（≥3 个不同词），
+    # 顺带提一两次不算。
+    body_deny = {t for t in lexicon.BIZ_DENY if t in f"{summary} {body[:2500]}"}
+    if len(body_deny) >= 3:
+        return False, (f"正文密集出现财经/民生词「{'、'.join(sorted(body_deny)[:3])}」"
+                       f"等 {len(body_deny)} 个")
+
+    bh = _hits(f"{summary} {body[:800]}")
+    if bh:
+        return _ok(bh)
+    if body_deny:
+        return False, f"命中禁区「{'、'.join(sorted(body_deny))}」且无任何题材归属"
     # 出处放行要求它确实是篇文章。Stratechery 的《Vacation: Week of July 27》
     # 是一条请假通知，靠出处也不该进。
     if (rec.get("source_key") or "") in lexicon.BIZ_TECH_SOURCES and len(body) > 800:

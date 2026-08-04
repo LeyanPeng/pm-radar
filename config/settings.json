@@ -97,20 +97,20 @@
     "shingle_n": 3
   },
   "quota": {
-    "insight_total": 12,
+    "insight_total": 20,
     "insight_tiers": [
-      4,
-      4,
-      4
+      6,
+      7,
+      7
     ],
-    "insight_ai": 6,
-    "insight_biz": 6,
+    "insight_ai": 10,
+    "insight_biz": 10,
     "evergreen_min": 1,
     "evergreen_max": 2,
-    "explore_slots": 2,
-    "news_total": 20,
-    "news_ai": 10,
-    "news_biz": 10,
+    "explore_slots": 3,
+    "news_total": 30,
+    "news_ai": 15,
+    "news_biz": 15,
     "same_cluster_max": 1
   },
   "windows": {
@@ -169,8 +169,9 @@
       "虎嗅",
       "鸟哥笔记"
     ],
-    "cdp_enabled": false,
-    "_comment": "cdp_enabled 默认 false。开启前 permissions.py 会展示 web-access 的账号封禁风险提示。"
+    "cdp_enabled": true,
+    "_comment": "cdp_enabled 默认 false。开启前 permissions.py 会展示 web-access 的账号封禁风险提示。",
+    "always_on": true
   },
   "notion": {
     "enabled": true,

@@ -34,6 +34,7 @@ import db
 import render
 from config import settings
 from render import esc, page, to_bj
+from render import pool_body as render_pool
 
 DIMS_ZH = {
     "pm_relevance": "PM 相关性", "placement": "版面重要", "depth": "深度",
@@ -93,6 +94,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._go(conn, int(m.group(1)))
             if p == "/search":
                 return self._search(conn, (qs.get("q") or [""])[0])
+            if p == "/pool":
+                return self._pool(conn)
             if p == "/fav":
                 return self._favs(conn)
             if p == "/weights":
@@ -207,6 +210,15 @@ class Handler(BaseHTTPRequestHandler):
                 f'<ol class="news">{items}</ol>'
                 if rows else f'<p class="empty">没有匹配「{esc(q)}」的文章</p>')
         self._send(page(conn, title=f"搜索 {q}", body=body, date=today_bj()))
+
+    def _pool(self, conn):
+        """当日全部候选。收藏/没用按钮复用 /api/fav 与 /api/dismiss，
+        点击直接进 events 表，learn.py 下次跑就吃得到。"""
+        favs = {r["article_id"] for r in conn.execute(
+            "SELECT DISTINCT article_id FROM events WHERE type='favorite'")}
+        self._send(page(conn, title="候选池",
+                        body=render_pool(conn, today_bj(), favs),
+                        date=today_bj(), active="pool"))
 
     def _favs(self, conn):
         rows = conn.execute(

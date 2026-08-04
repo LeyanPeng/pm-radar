@@ -28,7 +28,12 @@ import _bootstrap  # noqa: F401
 import db
 import powerguard
 
-STAGES = ("collect", "quality", "ads", "paywall", "dedupe", "score", "stage_digest")
+# `bodies` 必须排在 `quality` 之前。深度分是拿 body_text 算的，而公众号和 aihot
+# 的条目入库时只有 60-150 字的二手摘要——顺序反了的话，精品的深度分永远是用摘要
+# 算出来的近零值，后面所有筛选都建立在错的分上。2026-08-03 卡兹克发的两篇正是
+# 这么被埋掉的。
+STAGES = ("collect", "bodies", "quality", "ads", "paywall", "dedupe", "score",
+          "stage_digest")
 
 
 def today_bj() -> str:
@@ -142,6 +147,20 @@ def _run_stage(conn, st: str, date: str, verbose: bool) -> int:
         collect.run(resume=True, verbose=verbose, skip_guard=True,
                     skip_evergreen=False)
         return conn.execute("SELECT COUNT(*) c FROM articles").fetchone()["c"]
+
+    if st == "bodies":
+        import collect
+        from config import settings
+        cfg = settings()
+        f = cfg["fetch"]
+        s = collect.backfill_bodies(
+            conn, cfg,
+            dict(user_agent=f["user_agent"], timeout=f["timeout_sec"],
+                 retries=f["max_retries"], polite_delay_ms=f["polite_delay_ms"]),
+            limit=600, only="daily", verbose=verbose)
+        print(f"     补正文 {s['filled']}/{s['tried']}"
+              f"（页面无正文 {s['empty']} · 抓取失败 {s['failed']}）")
+        return s["filled"]
 
     if st == "quality":
         import textquality

@@ -272,6 +272,52 @@ def check_bodies(conn, _date: str) -> tuple[bool, list[str]]:
     return ok, out
 
 
+FRESH_BODY_FLOOR = 0.80
+
+
+def check_fresh_bodies(conn, _date: str) -> tuple[bool, list[str]]:
+    """前一日新采的条目，在打分之前有没有拿到原文。
+
+    这条比 --check-bodies 更能防回归：后者看的是历史存量（我手工补过），
+    前者看的是「昨天新来的东西今天有没有被 bodies 阶段处理到」。
+    bodies 阶段一旦掉出流水线或跑到 quality 后面，这里立刻变红。
+    """
+    rows = conn.execute(
+        """SELECT source_key, url_canonical, LENGTH(body_text) bl,
+                  substr(title,1,34) t
+             FROM articles
+            WHERE published_at >= datetime('now','-2 days')
+              AND published_at IS NOT NULL""").fetchall()
+    # 三类不计入分母——它们不是流水线漏抓，是本来就没有正文可抓：
+    #   x.com   静态层需要登录态，只回外壳
+    #   微信长链 /s?__biz= 普通 HTTP 只回 17KB 空壳，要浏览器
+    #   快讯类   36氪 newsflashes / 鸟哥笔记 bulletindetail 原文就是一两句话
+    x = [r for r in rows if "//x.com/" in (r["url_canonical"] or "")
+         or "//twitter.com/" in (r["url_canonical"] or "")]
+    wx = [r for r in rows if "mp.weixin.qq.com/s?" in (r["url_canonical"] or "")]
+    flash = [r for r in rows if "/newsflashes/" in (r["url_canonical"] or "")
+             or "/bulletindetail/" in (r["url_canonical"] or "")]
+    skip = {id(r) for r in x} | {id(r) for r in wx} | {id(r) for r in flash}
+    core = [r for r in rows if id(r) not in skip]
+    withb = sum(1 for r in core if (r["bl"] or 0) > BODY_MIN)
+    rate = withb / len(core) if core else 1.0
+    ok = rate >= FRESH_BODY_FLOOR
+
+    out = [f"   {OK if ok else BAD} 前一日新采条目有原文={withb}/{len(core)} "
+           f"({rate:.0%}，要求 ≥{FRESH_BODY_FLOOR:.0%})",
+           f"   另计（本就无正文可抓）：x.com {len(x)} 条 · 微信长链 {len(wx)} 条"
+           f"（见 wechat_inbox.py --list-cdp）· 快讯 {len(flash)} 条"]
+    if not ok:
+        from collections import Counter
+        miss = Counter(r["source_key"] for r in core if (r["bl"] or 0) <= BODY_MIN)
+        out.append("   缺正文最多的源：")
+        for k, v in miss.most_common(6):
+            out.append(f"       {k}: {v} 条")
+        out.append("   ⚠️  最可能的原因：daily.py 的 bodies 阶段没跑，"
+                   "或者被排到了 quality 后面")
+    return ok, out
+
+
 def check_mustinclude(conn, date: str) -> tuple[bool, list[str]]:
     """精品直通：公众号主文与当日新增 aihot 精选必须进得去。
 
@@ -319,11 +365,33 @@ def check_mustinclude(conn, date: str) -> tuple[bool, list[str]]:
             (excused if r["is_ad"] else wechat_missed).append(
                 (f"{acct} 公众号主文", r["title"],
                  "广告" if r["is_ad"] else f"未进（正文 {r['bl'] or 0} 字）"))
+        elif r["source_key"] != "aihot_selected":
+            # 非白名单公众号（火山引擎、百度智能云…）只是普通候选，不是直通位。
+            # 用户点名的直通只有卡兹克/虎嗅/36氪/鸟哥笔记 + aihot 精选。
+            continue
         elif r["id"] not in in_digest and r["id"] not in ever:
             if r["is_ad"]:
                 excused.append(("aihot 精选", r["title"], "广告"))
             else:
-                queued.append((lanes.get(r["id"], "ai"), r["title"]))
+                # 判据必须和 score.allocate 里的 must_essay 完全一致：
+                # 洞见位要求「essay 体裁 + 有原文」。排队里绝大多数是 x.com 的
+                # 无正文条目或发布公告体，它们只能进新闻——算成"在等洞见位"
+                # 会误报让位（实测误报 18 条）。
+                # 时效闸门也要用同一套判据：SQL 的 datetime('now','-7 days') 和
+                # score.time_bucket 在第 7 天边界上会给出不同答案，导致检查以为
+                # 有条目在排队、分配器却早就把它当"超出一周"剔掉了。
+                dt = score.parse_dt(r["published_at"])
+                age = ((datetime.now(timezone.utc) - dt).total_seconds() / 86400
+                       if dt else None)
+                if not score.time_bucket(age, settings())[0]:
+                    continue
+                full = conn.execute(
+                    "SELECT title, url_canonical, raw_summary, body_text, source_key "
+                    "  FROM articles WHERE id=?", (r["id"],)).fetchone()
+                g, _ = score.genre_of(dict(full))
+                elig = ("insight" if (r["bl"] or 0) > BODY_MIN and g == "essay"
+                        else "news")
+                queued.append((lanes.get(r["id"], "ai"), r["title"], elig))
 
     # 两种让位都算失败：
     #   ① 位置给了非直通条目，而同 lane 的直通还在排队
@@ -334,7 +402,9 @@ def check_mustinclude(conn, date: str) -> tuple[bool, list[str]]:
     yielded = []
     for mod in ("insight", "news"):
         for ln in ("ai", "biz"):
-            waiting = [x for x in queued if x[0] == ln]
+            # 只有「进得了这个模块」的排队条目才构成让位
+            waiting = [x for x in queued if x[0] == ln
+                       and (mod == "news" or x[2] == "insight")]
             if not waiting:
                 continue
             here = [r for r in dig if r["module"] == mod and r["lane"] == ln]
@@ -358,7 +428,7 @@ def check_mustinclude(conn, date: str) -> tuple[bool, list[str]]:
         out.append(f"   {WARN}{label}｜{(t or '')[:38]} — {why}（合法）")
     if queued:
         out.append(f"   排队中的前 3 条（次日仍算新增，直到进过一次）：")
-        for _ln, t in queued[:3]:
+        for _ln, t, _e in queued[:3]:
             out.append(f"       {(t or '')[:52]}")
     return ok, out
 
@@ -416,13 +486,49 @@ def check_topics(conn, date: str) -> tuple[bool, list[str]]:
         if not ok:
             deny.append((r["module"], r["title"], why))
 
+    # 配额没填满有两种原因，只有一种算失败：
+    #   逻辑错  —— 池子里还有合格候选却没选进来
+    #   供给不足 —— 池子真的空了（题材白名单收紧后商业长文一天只有个位数）
+    # 拍板定的是宁缺勿滥，所以后者只报不判；但必须证明确实一条不剩，
+    # 否则"填不满"就成了掩盖 bug 的万能借口。
+    import score as _s
+
+    def _left(lane_want: str) -> int:
+        used = {r["id"] for r in rows}
+        n = 0
+        for r in conn.execute(
+            "SELECT id, title, url_canonical, raw_summary, body_text, source_key,"
+            "       lane, published_at, is_ad, status FROM articles "
+            " WHERE status IN ('new','scored') AND lane=? AND is_ad=0", (lane_want,)
+        ):
+            if r["id"] in used:
+                continue
+            dt = _s.parse_dt(r["published_at"])
+            age = ((datetime.now(timezone.utc) - dt).total_seconds() / 86400
+                   if dt else None)
+            if not _s.time_bucket(age, settings())[0]:
+                continue
+            if _s.generic_page(dict(r)):
+                continue
+            if lane_want == "biz" and not _s.biz_topic(dict(r))[0]:
+                continue
+            n += 1
+        return n
+
     tgt_a, tgt_b = cfg["insight_ai"], cfg["insight_biz"]
-    ratio_ok = abs(ia - tgt_a) <= 1 and abs(ib - tgt_b) <= 1
-    news_ok = abs(na - cfg["news_ai"]) <= 2 and abs(nb - cfg["news_biz"]) <= 2
+    left_biz = _left("biz") if (ib < tgt_a or nb < cfg["news_biz"]) else 0
+    ratio_ok = (abs(ia - tgt_a) <= 1
+                and (abs(ib - tgt_b) <= 1 or left_biz == 0))
+    news_ok = (abs(na - cfg["news_ai"]) <= 2
+               and (abs(nb - cfg["news_biz"]) <= 2 or left_biz == 0))
     out = [
-        f"   {OK if ratio_ok else BAD} 洞见 AI:非AI = {ia}:{ib}（目标 {tgt_a}:{tgt_b}±1）",
+        f"   {OK if ratio_ok else BAD} 洞见 AI:非AI = {ia}:{ib}（目标 {tgt_a}:{tgt_b}±1）"
+        + (f"　—— 非AI 差 {tgt_b - ib} 篇，池子里已无合格候选，按拍板留空"
+           if ib < tgt_b - 1 and left_biz == 0 else ""),
         f"   {OK if news_ok else BAD} 新闻 AI:非AI = {na}:{nb}（目标 "
-        f"{cfg['news_ai']}:{cfg['news_biz']}±2）",
+        f"{cfg['news_ai']}:{cfg['news_biz']}±2）"
+        + (f"　—— 非AI 差 {cfg['news_biz'] - nb} 条，池子里已无合格候选"
+           if nb < cfg["news_biz"] - 2 and left_biz == 0 else ""),
         f"   {OK if not deny else BAD} 简报里命中禁区的非 AI 条目={len(deny)}",
     ]
     for m, t, why in deny[:8]:
@@ -452,6 +558,7 @@ def check_affinity(conn, _date: str) -> tuple[bool, list[str]]:
 
 CHECKS = {
     "bodies": ("精品有没有原文", check_bodies),
+    "fresh-bodies": ("前一日新采的有没有原文", check_fresh_bodies),
     "mustinclude": ("精品直通", check_mustinclude),
     "genre": ("体裁按内容分", check_genre),
     "topics": ("配额与题材", check_topics),
@@ -472,7 +579,7 @@ def main() -> int:
 
     conn = db.connect()
     date = a.date or latest_date(conn)
-    want = [k for k in CHECKS if getattr(a, f"check_{k}")] or (
+    want = [k for k in CHECKS if getattr(a, "check_" + k.replace("-", "_"))] or (
         list(CHECKS) if a.check_all else [])
     if not want:
         ap.print_help()

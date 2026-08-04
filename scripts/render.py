@@ -153,6 +153,16 @@ padding:7px 0 6px;border-top:2px solid var(--acc)}
 .noitem{color:var(--mut);font-size:13.5px;padding:10px 0 4px;font-style:italic}
 .missing{color:var(--warn);font-size:13px;margin:8px 0 0}
 ol.news li .nv{display:block;color:var(--fg);font-size:14px;margin-top:4px}
+ol.pool{list-style:none;padding:0;margin:0}
+ol.pool li{display:flex;align-items:center;gap:9px;flex-wrap:wrap;
+padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
+ol.pool li a{text-decoration:none;flex:1 1 300px;min-width:0}
+ol.pool li a:hover{color:var(--acc)}
+ol.pool .sc{font-variant-numeric:tabular-nums;color:var(--mut);font-size:12px;
+min-width:44px}
+ol.pool .src{color:var(--mut);font-size:12px}
+ol.pool .acts{margin:0;gap:6px}
+ol.pool .acts button{padding:2px 8px;font-size:12px}
 table.w{width:100%;border-collapse:collapse;font-size:13.5px}
 table.w td,table.w th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
 .bar{height:9px;background:var(--acc);border-radius:5px;display:inline-block;
@@ -307,11 +317,64 @@ def affinity_panel(conn) -> str:
 </div>"""
 
 
+def pool_body(conn, date: str, favs: set[int], limit: int = 400) -> str:
+    """当日全部候选，按分数降序，每条一行带收藏/没用。
+
+    简报一天只有 50 条，偏好学习能拿到的反馈样本太少（affinity 表至今才 23 条
+    记录）。候选池把可反馈的样本量提到几百条——Beta-Bernoulli 后验和逻辑回归
+    SGD 的收敛速度是数量级的差别，这是「越用越准」的前提。
+    """
+    picked = {r["article_id"] for r in conn.execute(
+        "SELECT article_id FROM digests WHERE date=?", (date,))}
+    dismissed = {r["article_id"] for r in conn.execute(
+        "SELECT DISTINCT article_id FROM events WHERE type='dismiss'")}
+    rows = conn.execute(
+        """SELECT id, title, source, source_key, lane, published_at, final_score,
+                  weight_lane, url_canonical, LENGTH(body_text) bl
+             FROM articles
+            WHERE status IN ('new','scored','published') AND final_score IS NOT NULL
+              AND published_at >= datetime('now','-7 days')
+            ORDER BY final_score DESC LIMIT ?""", (limit,)).fetchall()
+    if not rows:
+        return ('<h2 class="sec">候选池</h2><p class="noitem">还没有打过分的候选。'
+                '先跑 <code>python scripts/daily.py --skip-guard</code>。</p>')
+
+    out = [f'<h2 class="sec">候选池 · {len(rows)} 条</h2>',
+           '<p class="noitem">当日全部候选，按九维总分降序。'
+           '<b>点这里的「☆收藏」和「✕没用」是训练偏好算法最快的方式</b>——'
+           '简报一天只有 50 条，这里有几百条。已进简报的标了「已入选」。</p>',
+           '<ol class="pool">']
+    for r in rows:
+        chips = ['<span class="chip ai">AI</span>' if r["lane"] == "ai"
+                 else '<span class="chip biz">商业</span>']
+        if r["id"] in picked:
+            chips.append('<span class="chip mp">已入选</span>')
+        if r["weight_lane"] == "evergreen":
+            chips.append('<span class="chip">长青</span>')
+        if (r["bl"] or 0) < 400:
+            chips.append('<span class="chip">仅摘要</span>')
+        fav_on = " on" if r["id"] in favs else ""
+        fav_txt = "★ 已收藏" if r["id"] in favs else "☆ 收藏"
+        dim = ' style="opacity:.4"' if r["id"] in dismissed else ""
+        out.append(
+            f'<li data-aid="{r["id"]}"{dim}>'
+            f'<span class="sc">{(r["final_score"] or 0):.3f}</span>'
+            f'<a href="/go/{r["id"]}" target="_blank" rel="noopener">'
+            f'{esc(r["title"])}</a>'
+            f'<span class="src">{esc(r["source"])} · {esc(to_bj(r["published_at"]))}</span>'
+            f'{"".join(chips)}'
+            f'<span class="acts"><button data-act="fav" class="{fav_on.strip()}">'
+            f'{fav_txt}</button><button data-act="dismiss">✕ 没用</button></span></li>')
+    out.append("</ol>")
+    return "".join(out)
+
+
 def page(conn, *, title: str, body: str, date: str, active: str = "today") -> str:
     cfg = settings()
     if active == "weights":
         body += affinity_panel(conn)
-    tabs = [("today", "/", "今日"), ("fav", "/fav", "收藏夹"),
+    tabs = [("today", "/", "今日"), ("pool", "/pool", "候选池"),
+            ("fav", "/fav", "收藏夹"),
             ("weights", "/weights", "权重面板"), ("archive", "/archive", "历史")]
     nav = "".join(
         f'<a href="{u}" class="{"on" if k == active else ""}">{t}</a>'

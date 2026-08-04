@@ -210,12 +210,12 @@ SOURCES: list[Source] = [
 
     # -- AI HOT 聚合（纳入其全部资讯，走 v1 全量接口而非旧 skill）----------------
     Source(
-        key="aihot_selected", name="AI HOT · 精选", tier="B", adapter="aihot_v1",
+        key="aihot_selected", name="AI HOT · 精选", tier="A", adapter="aihot_v1",
         url="https://aihot.virxact.com/api/v1/items", lane_hint="ai",
         extra={"endpoint": "items", "mode": "selected"},
     ),
     Source(
-        key="aihot_all", name="AI HOT · 全部", tier="B", adapter="aihot_v1",
+        key="aihot_all", name="AI HOT · 全部", tier="A", adapter="aihot_v1",
         url="https://aihot.virxact.com/api/v1/items", lane_hint="ai",
         extra={"endpoint": "items", "mode": "all"},
     ),

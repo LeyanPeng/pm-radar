@@ -95,7 +95,7 @@ def _norm_item(it: dict, *, source_key: str, rank: int) -> dict | None:
 def fetch_items(
     *, mode: str = "selected", window: str = "7d", by: str = "timeline",
     category: str | None = None, q: str | None = None,
-    limit: int = 100, max_pages: int = 6, source_key: str = "aihot",
+    limit: int = 100, max_pages: int = 8, source_key: str = "aihot",
     http_kw: dict | None = None,
 ) -> tuple[list[dict], list[str]]:
     """Page through /api/v1/items. Returns (items, errors)."""

@@ -665,11 +665,24 @@ def backfill_bodies(conn, cfg: dict, http_kw: dict, *, limit: int = 500,
     # second-hand summary in body_text — non-empty, so an `= ''` test skips them,
     # while the check still counts them as having no article. Same threshold both
     # sides or the backfill silently refuses to fix what the check keeps failing.
-    where = "(body_text IS NULL OR LENGTH(body_text) < 400)"
+    # 明知拿不到的一律不抓，否则每轮白烧几百次请求（还带重试）：
+    #   x.com / twitter  静态层需要登录态，只回外壳
+    #   快讯类 URL       原文本身就是一两句话，摘要即全文，不存在"正文"
+    where = ("(body_text IS NULL OR LENGTH(body_text) < 400)"
+             " AND url_canonical NOT LIKE '%//x.com/%'"
+             " AND url_canonical NOT LIKE '%//twitter.com/%'"
+             " AND url_canonical NOT LIKE '%/newsflashes/%'"
+             " AND url_canonical NOT LIKE '%/bulletindetail/%'")
     if only == "wechat":
         where += " AND url_canonical LIKE '%mp.weixin.qq.com%'"
     elif only == "aihot":
         where += " AND source_key LIKE 'aihot%'"
+    elif only == "daily":
+        # 流水线用的范围：公众号一律全补（一天几篇，且是精品），
+        # 其余只补前一日更新的。aihot 七天窗口有 1400 条、每天新增 200-300 条，
+        # 全窗口重抓要 30-60 分钟且绝大部分是昨天已经抓过的。
+        where += (" AND (url_canonical LIKE '%mp.weixin.qq.com%'"
+                  " OR published_at >= datetime('now','-2 days'))")
     rows = conn.execute(
         f"""SELECT id, url_canonical, source, source_key FROM articles
              WHERE {where}
@@ -733,7 +746,8 @@ def main() -> int:
                     help="给库里没有发布日期的文章补日期（重抓详情页）")
     ap.add_argument("--backfill-bodies", action="store_true",
                     help="给只有二手摘要的文章补原文正文（公众号 / aihot 优先）")
-    ap.add_argument("--only-kind", default="", choices=["", "wechat", "aihot"])
+    ap.add_argument("--only-kind", default="",
+                    choices=["", "wechat", "aihot", "daily"])
     ap.add_argument("--limit", type=int, default=400)
     a = ap.parse_args()
 
