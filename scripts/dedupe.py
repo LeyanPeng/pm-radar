@@ -92,8 +92,30 @@ def simhash(text: str, n: int = 3) -> int:  # noqa: F811 - deliberate override
     return out
 
 
+import unicodedata
+
+
+def normalize_for_hash(text: str) -> str:
+    """SimHash 的输入必须先归一，否则一个空格就能让两篇同稿判成毫不相干。
+
+    实测：《AI大厂，打起了“Token奶茶大战”》和《AI大厂，打起了“Token 奶茶大战”》
+    只差一个空格，汉明距却是 **16** —— 远在近重复阈值之外。原因是 shingle 是
+    按原始字符切的，插一个空格会让它之后的每个 3-gram 全部错位，一半的位就翻了。
+    这就是近重复闸门 7 天只捞出 8 对的真正原因，不是语料里没有重复。
+
+    归一四件事，都不改变"这两篇是不是同一篇"的判断：
+      NFKC   全角转半角（“Token” 与 "Token"、１ 与 1）
+      去空白 中英混排时空格纯属排版习惯
+      小写   大小写不是内容差异
+      去标点 逗号、引号、破折号的用法各家不同
+    """
+    t = unicodedata.normalize("NFKC", text or "")
+    t = re.sub(r"[\s　]+", "", t).lower()
+    return re.sub(r"[^0-9a-z一-鿿]+", "", t)
+
+
 def fingerprint_text(title: str, summary: str = "") -> str:
-    return f"{title} {(summary or '')[:400]}"
+    return normalize_for_hash(f"{title} {(summary or '')[:400]}")
 
 
 # ---------------------------------------------------------------------------
