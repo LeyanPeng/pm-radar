@@ -483,6 +483,24 @@ _WECHAT_CT_RE = re.compile(r'var\s+(?:ct|create_time)\s*=\s*["\'](\d{9,11})["\']
 _BLOCK_END_RE = re.compile(r"(?is)</(p|section|div|li|h[1-6]|br)\s*>|<br\s*/?>")
 
 
+def wechat_wall(final_url: str, text: str) -> bool:
+    """这次抓取是不是撞上了微信的验证墙。
+
+    验证墙回的是 **HTTP 200**，跟"抓成功了但这篇没正文"长得一模一样，
+    于是原来被记成「页面里没有正文（提取到 0 字，多为纯图片推广）」——
+    一个错误的诊断，还会把这篇永久写死成没正文。实测被拦时会 302 到
+        mp.weixin.qq.com/mp/wappoc_appmsgcaptcha?poc_token=...&target_url=...
+    正文位置是「环境异常 / 当前环境异常，完成验证后即可…」。
+
+    这是限流不是封禁：实测连着抓，前三篇拿到全文、后三篇就全被拦，
+    隔一阵再抓又能拿到。所以撞墙的篇目要留着下次再试，不能当成没正文。
+    """
+    if "appmsgcaptcha" in (final_url or ""):
+        return True
+    head = (text or "")[:5000]
+    return "环境异常" in head and "完成验证" in head
+
+
 def wechat_body(text: str) -> tuple[str, str | None]:
     """Return (body_text, published_at) for an mp.weixin.qq.com article page."""
     m = _WECHAT_START_RE.search(text or "")

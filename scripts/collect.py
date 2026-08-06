@@ -692,19 +692,32 @@ def backfill_bodies(conn, cfg: dict, http_kw: dict, *, limit: int = 500,
                       published_at DESC
              LIMIT ?""", (limit,)).fetchall()
 
-    stat = {"tried": 0, "filled": 0, "empty": 0, "failed": 0,
+    stat = {"tried": 0, "filled": 0, "empty": 0, "wechat_walled": 0, "failed": 0,
             "by_source": Counter(), "reasons": []}
     touched = []
+    from adapters.html_site import wechat_wall
+    wechat_blocked = 0
     for r in rows:
         u = r["url_canonical"] or ""
+        is_wx = "mp.weixin.qq.com" in u
+        # 撞过墙就别再打微信了：实测被拦之后同一轮里后续每一篇都会被拦，
+        # 继续抓只是白烧配额、还把这些篇目记成"没正文"。留到下一轮再试。
+        if is_wx and wechat_blocked:
+            stat["wechat_walled"] += 1
+            continue
         stat["tried"] += 1
         kw = dict(http_kw)
-        if "mp.weixin.qq.com" in u:
+        if is_wx:
             kw["polite_delay_ms"] = 2500
         res = fetch(u, accept="text/html,*/*", **kw)
         if not res.ok:
             stat["failed"] += 1
             stat["reasons"].append((u, f"抓取失败 {res.error or res.status}"))
+            continue
+        if is_wx and wechat_wall(getattr(res, "url", "") or "", res.text):
+            wechat_blocked += 1
+            stat["wechat_walled"] += 1
+            stat["reasons"].append((u, "微信验证墙（限流，非封禁）—— 本轮剩余公众号跳过，留待下轮"))
             continue
         body, summary, pub = extract_body(res.text, u)
         if len(body) < 400:
@@ -728,6 +741,9 @@ def backfill_bodies(conn, cfg: dict, http_kw: dict, *, limit: int = 500,
         import textquality
         n = textquality.run(conn, only_unscored=True, verbose=False)
         stat["rescored"] = n
+    if stat["wechat_walled"]:
+        print(f"     ⚠️ 公众号被微信验证墙拦下 {stat['wechat_walled']} 篇"
+              f"（限流，非封禁；下轮会重试，不算作没正文）")
     return stat
 
 
