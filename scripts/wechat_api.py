@@ -65,22 +65,60 @@ def _call(path: str, *, method: str = "GET", payload: dict | None = None,
         return None
 
 
+# 微信的限频回码。撞上它必须退避，**不能重试硬打**——公众平台的
+# appmsg 接口对短时间高频拉取很敏感，硬打的下场是账号被风控，
+# 而这个号是用户自己的身份注册的，赔不起。
+FREQ = "freq control"
+
+
+def is_freq_limited(err: str) -> bool:
+    return "200013" in (err or "") or FREQ in (err or "").lower()
+
+
 def health() -> tuple[bool, str]:
     """(服务在不在, 说明)。区分三种状态，因为处置完全不同：
-    没起来 → 起服务；起来了没登录 → 提醒扫码；都好 → 干活。"""
+    没起来 → 起服务；起来了没登录 → 提醒扫码；都好 → 干活。
+
+    探活用 `/api/login/info` 而不是 searchbiz：前者只读本地 .env，
+    **不花微信配额**；后者每次都要真打一次微信接口，四个号一轮下来
+    白扔掉大半预算，正是这些请求把 freq control 招来的。
+    """
     h = _call("/api/health", timeout=8)
     if not h:
         return False, "服务没起来（127.0.0.1:5000 连不上）"
-    probe = _call("/api/public/searchbiz?query=" + urllib.parse.quote("虎嗅"),
-                  timeout=20)
-    if probe and probe.get("success"):
-        return True, "已登录，可用"
-    err = (probe or {}).get("error") or "未知"
-    return False, f"服务在跑但未登录：{err}"
+    info = _call("/api/login/info", timeout=10)
+    if not info or not info.get("success"):
+        err = (info or {}).get("error") or "未登录"
+        return False, f"服务在跑但未登录：{err}"
+    d = info.get("data") or {}
+    nick = d.get("nickname") or "?"
+    exp = d.get("expire_time")
+    tail = ""
+    if exp:
+        try:
+            left = (int(exp) / 1000) - time.time()
+            tail = f"，凭证还有 {left / 3600:.0f} 小时到期"
+            if left < 12 * 3600:
+                tail += "（快过期了，记得重新扫码）"
+        except (TypeError, ValueError):
+            pass
+    return True, f"已登录（{nick}）{tail}"
 
 
-def fakeid(account: str) -> tuple[str, str] | None:
-    """(fakeid, 实际昵称)。按昵称精确匹配，拿不准就不猜。"""
+def fakeid(account: str, conn=None) -> tuple[str, str] | None:
+    """(fakeid, 实际昵称)。按昵称精确匹配，拿不准就不猜。
+
+    结果缓存在 meta 表里。fakeid 是账号的永久标识，不会变，而每次
+    searchbiz 都要花掉一次微信配额——四个号就是四次，占了本轮预算的一大半，
+    正是这些白打的请求把 `ret=200013 freq control` 招来的。
+    """
+    if conn is not None:
+        hit = conn.execute("SELECT value FROM meta WHERE key=?",
+                           (f"wechat_fakeid:{account}",)).fetchone()
+        if hit and hit[0]:
+            fid, _, nick = (hit[0] or "").partition("|")
+            if fid:
+                return fid, (nick or account)
     r = _call("/api/public/searchbiz?query=" + urllib.parse.quote(account),
               timeout=25)
     if not r or not r.get("success"):
@@ -92,16 +130,25 @@ def fakeid(account: str) -> tuple[str, str] | None:
     pick = exact[0] if exact else (items[0] if items else None)
     if not pick:
         return None
-    return pick.get("fakeid"), (pick.get("nickname") or account)
+    fid, nick = pick.get("fakeid"), (pick.get("nickname") or account)
+    if conn is not None and fid:
+        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?,?)",
+                     (f"wechat_fakeid:{account}", f"{fid}|{nick}"))
+        conn.commit()
+    return fid, nick
 
 
-def articles(fid: str, *, count: int = 20) -> list[dict]:
+def articles(fid: str, *, count: int = 20) -> tuple[list[dict], str]:
+    """(文章列表, 错误说明)。错误单独回传，好让调用方区分
+    「这个号今天没发」和「被限频了根本没问到」——两者处置完全不同。"""
     r = _call(f"/api/public/articles?fakeid={urllib.parse.quote(fid)}"
-              f"&begin=0&count={count}", timeout=40)
-    if not r or not r.get("success"):
-        return []
+              f"&begin=0&count={count}", timeout=60)
+    if not r:
+        return [], "服务无响应"
+    if not r.get("success"):
+        return [], r.get("error") or "未知错误"
     d = r.get("data") or {}
-    return d.get("articles") or d.get("list") or []
+    return (d.get("articles") or d.get("list") or []), ""
 
 
 def full_text(url: str) -> tuple[str, str, str | None]:
@@ -145,13 +192,32 @@ def sync(conn, *, days: int = 2, accounts=ACCOUNTS, verbose: bool = False) -> di
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
     found = inserted = bodies = 0
     for acct in accounts:
-        got = fakeid(acct)
+        got = fakeid(acct, conn)
         if not got:
             if verbose:
                 print(f"  {acct}: 没搜到这个号")
             continue
         fid, nick = got
-        for a in articles(fid, count=20):
+        lst, err = articles(fid, count=20)
+        if err:
+            if is_freq_limited(err):
+                # 撞限频就整轮收工，不是跳过这个号继续打下一个——
+                # 限频是账号级的，接着打只会让惩罚更久。
+                if verbose:
+                    print(f"  {nick}: 微信限频，本轮到此为止（{err}）")
+                db.record_permission_issue(
+                    conn, "wechat_freq", "公众号接口被微信限频",
+                    "本轮没取到新文章；已有的不受影响",
+                    "等 30-60 分钟自然解除。频繁触发的话，在 "
+                    "~/tools/wechat-download-api/.env 配 PROXY_URLS 代理池，"
+                    "或把 RSS_POLL_INTERVAL 调大")
+                conn.commit()
+                return dict(ok=True, msg="被限频，已退避", found=found,
+                            inserted=inserted, bodies=bodies, freq=True)
+            if verbose:
+                print(f"  {nick}: 取列表失败 {err}")
+            continue
+        for a in lst:
             pub = _iso(a.get("update_time") or a.get("create_time"))
             if not pub or datetime.strptime(pub, "%Y-%m-%dT%H:%M:%SZ").replace(
                     tzinfo=timezone.utc) < cutoff:
@@ -164,10 +230,12 @@ def sync(conn, *, days: int = 2, accounts=ACCOUNTS, verbose: bool = False) -> di
             row = conn.execute(
                 "SELECT id, LENGTH(COALESCE(body_text,'')) L FROM articles "
                 "WHERE url_canonical=?", (canon,)).fetchone()
+            if row and row["L"] >= 400:
+                continue     # 已有正文，直接跳过——**先判断再取**。
+                             # 反过来写会对每篇已完成的文章白打一次微信请求，
+                             # 而限频正是这么撞上的。
             body, title, _ = full_text(link)
             title = title or (a.get("title") or "").strip()
-            if row and row["L"] >= 400:
-                continue                       # 已经有正文，别重复打搅微信
             if row:
                 if body:
                     conn.execute(
@@ -232,13 +300,20 @@ def main() -> int:
             print(("✅ " if ok else "❌ ") + msg)
             if not ok:
                 return 1
-            got = fakeid(a.probe)
+            got = fakeid(a.probe, conn)
             if not got:
                 print("没搜到")
                 return 1
             fid, nick = got
             print(f"{nick}  fakeid={fid}")
-            for x in articles(fid, count=8):
+            lst, err = articles(fid, count=8)
+            if err:
+                print("  取列表失败:", err)
+                if is_freq_limited(err):
+                    print("  → 微信限频，等 30-60 分钟再试；别连着重试，"
+                          "会让惩罚更久")
+                return 1
+            for x in lst:
                 print(f"   [{(_iso(x.get('update_time')) or '?')[:10]}] "
                       f"{(x.get('title') or '')[:46]}")
                 print(f"        {(x.get('link') or '')[:96]}")
