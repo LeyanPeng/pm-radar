@@ -48,6 +48,14 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DAILY_TASK = "PMRadar-Daily"
 RESUME_TASK = "PMRadar-Resume"
 SERVER_TASK = "PMRadar-Server"
+WECHAT_TASK = "PMRadar-WeChatAPI"
+
+# 公众号取数服务（tmwgsicp/wechat-download-api）装在仓库外面，因为它有一堆
+# 第三方依赖（fastapi / curl_cffi / …），而 pm-radar 本体是零依赖的硬约束。
+# 两者靠 127.0.0.1:5000 的 HTTP 接口通信，互不污染。
+WECHAT_API_DIR = os.path.join(os.path.expanduser("~"), "tools",
+                              "wechat-download-api")
+WECHAT_API_PY = os.path.join(WECHAT_API_DIR, ".venv", "Scripts", "pythonw.exe")
 
 TASK_XML = """<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -124,6 +132,17 @@ SERVER_TRIGGER = """    <LogonTrigger>
     </LogonTrigger>"""
 
 
+WECHAT_TRIGGER = """    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>{user}</UserId>
+      <Delay>PT2M</Delay>
+      <Repetition>
+        <Interval>PT30M</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+    </LogonTrigger>"""
+
+
 def _python() -> str:
     """Prefer pythonw.exe so the scheduled run shows no console window."""
     exe = sys.executable
@@ -143,14 +162,15 @@ def _run(cmd: list[str]) -> subprocess.CompletedProcess:
 
 
 def _register(name: str, desc: str, triggers: str, args: str,
-              limit: str = "PT2H") -> tuple[bool, str]:
+              limit: str = "PT2H", python: str | None = None,
+              cwd: str | None = None) -> tuple[bool, str]:
     """`limit` is ExecutionTimeLimit. The web server needs PT0S (no limit) —
     at PT2H Windows kills it every two hours and the page goes dead."""
     user = _user()
     xml = TASK_XML.format(
         desc=sx.escape(desc), triggers=triggers.format(user=sx.escape(user)),
-        user=sx.escape(user), pythonw=sx.escape(_python()),
-        args=sx.escape(args), cwd=sx.escape(ROOT), limit=limit)
+        user=sx.escape(user), pythonw=sx.escape(python or _python()),
+        args=sx.escape(args), cwd=sx.escape(cwd or ROOT), limit=limit)
     path = os.path.join(ROOT, "data", f"_task_{name}.xml")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     # schtasks /XML requires UTF-16 with BOM.
@@ -183,6 +203,16 @@ def install() -> int:
         SERVER_TRIGGER, f'"{server}"', limit="PT0S")
     print(f"{'✅' if ok3 else '❌'} {SERVER_TASK} (登录 +1 分钟，常驻) — {m3}")
 
+    if os.path.exists(WECHAT_API_PY):
+        ok4, m4 = _register(
+            WECHAT_TASK,
+            "公众号取数服务 wechat-download-api（127.0.0.1:5000），开机登录后常驻",
+            WECHAT_TRIGGER, '"app.py"', limit="PT0S",
+            python=WECHAT_API_PY, cwd=WECHAT_API_DIR)
+        print(f"{'✅' if ok4 else '❌'} {WECHAT_TASK} (登录 +2 分钟，常驻) — {m4}")
+    else:
+        print(f"·  {WECHAT_TASK} 跳过：{WECHAT_API_DIR} 下没装好虚拟环境")
+
     if ok1 and ok2:
         print("\n已生效的行为：")
         print("  • 睡眠中不唤醒电脑（WakeToRun=false）")
@@ -208,14 +238,14 @@ def install() -> int:
 
 
 def uninstall() -> int:
-    for name in (DAILY_TASK, RESUME_TASK, SERVER_TASK):
+    for name in (DAILY_TASK, RESUME_TASK, SERVER_TASK, WECHAT_TASK):
         res = _run(["schtasks", "/Delete", "/TN", name, "/F"])
         print(f"{'✅' if res.returncode == 0 else '·'} 删除 {name}")
     return 0
 
 
 def status() -> int:
-    for name in (DAILY_TASK, RESUME_TASK, SERVER_TASK):
+    for name in (DAILY_TASK, RESUME_TASK, SERVER_TASK, WECHAT_TASK):
         res = _run(["schtasks", "/Query", "/TN", name, "/V", "/FO", "LIST"])
         if res.returncode != 0:
             print(f"❌ {name}: 未注册")

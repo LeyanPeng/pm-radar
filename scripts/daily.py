@@ -36,7 +36,7 @@ import powerguard
 # corroboration（几家在报道）现在读的是事件表的独立信源数，事件没算出来的话
 # 这一维就退回旧口径——7 天 2315 篇里只有 17 篇有值，等于最强的重要度信号
 # 99% 的时间是 0。顺序错了不报错，只是静默地把分算错。
-STAGES = ("collect", "bodies", "quality", "ads", "paywall", "dedupe",
+STAGES = ("collect", "wechat", "bodies", "quality", "ads", "paywall", "dedupe",
           "entities", "cluster", "score", "stage_digest")
 
 
@@ -151,6 +151,18 @@ def _run_stage(conn, st: str, date: str, verbose: bool) -> int:
         collect.run(resume=True, verbose=verbose, skip_guard=True,
                     skip_evergreen=False)
         return conn.execute("SELECT COUNT(*) c FROM articles").fetchone()["c"]
+
+    if st == "wechat":
+        # 排在 collect 之后、bodies 之前：公众号直连自带正文，
+        # 拿到的条目不必再走 bodies 那一轮（长链走 urllib 只会拿回空壳）。
+        import wechat_api
+        s = wechat_api.sync(conn, days=2, verbose=verbose)
+        if not s["ok"]:
+            print(f"     ⚠️ 公众号直连不可用：{s['msg']}（已记入权限清单）")
+            return 0
+        print(f"     公众号 窗口内 {s['found']} 篇 · 新入库 {s['inserted']}"
+              f" · 补正文 {s['bodies']}")
+        return s["inserted"] + s["bodies"]
 
     if st == "bodies":
         import collect
