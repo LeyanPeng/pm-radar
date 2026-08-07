@@ -285,6 +285,37 @@ def site_account(rec: dict) -> str:
     return SITE_KEYS.get(rec.get("source_key") or "", "")
 
 
+def editorial_key(acct: str, rec: dict) -> tuple:
+    """媒体**自己**的编辑/热度信号，越靠前越大。用于排序，不参与打分。
+
+    公众号列表读不到时，退回「我们自己算的最高分」是最差的一档——那是我们猜的，
+    而用户要的恰恰是「公众号帮助筛选文章」，即别人的编辑判断。
+    好在这两家自己的信号库里早就有，而且一次额外请求都不用花：
+
+        虎嗅  → view_count，近 2 天 97/97 篇全有，六位数量级，是真实读者票选
+        36氪 → 36kr_hot 是它自己的热榜，带 placement_rank 位次
+
+    所以顺位是：公众号真选的 > 媒体自己的榜 > 我们猜的分。
+    """
+    if acct == "虎嗅":
+        return (rec.get("view_count") or 0,)
+    if acct == "36氪":
+        on_list = 1 if (rec.get("source_key") == "36kr_hot") else 0
+        rank = rec.get("placement_rank") or 0
+        # 上了热榜的优先，榜内位次越小越靠前（没位次的排在有位次的后面）
+        return (on_list, -(rank or 999))
+    return (0,)
+
+
+def has_editorial_signal(acct: str, rec: dict) -> bool:
+    """这一篇身上到底有没有媒体自己的信号——没有就别假装按榜选的。"""
+    if acct == "虎嗅":
+        return bool(rec.get("view_count"))
+    if acct == "36氪":
+        return rec.get("source_key") == "36kr_hot"
+    return False
+
+
 def genre_of(rec: dict) -> tuple[str, str]:
     """essay (深度长文) or news (只报事实)? Decided by content, never by length.
 
@@ -542,6 +573,9 @@ def score_rows(conn, *, verbose: bool = False) -> list[dict]:
             "published_at": row["published_at"], "age_days": age,
             "time_bucket": bucket, "bucket_reason": bucket_reason,
             "tags": row["tags"], "category": row["category"],
+            # 媒体自己的编辑/热度信号，供 editorial_key 挑当日主文用。
+            # 不参与九维打分——它们是「别人怎么排」，不是「我们怎么评」。
+            "view_count": row["view_count"], "placement_rank": row["placement_rank"],
             "word_count": row["word_count"], "url_canonical": row["url_canonical"],
             "body_text": row["body_text"] or "", "raw_summary": row["raw_summary"] or "",
             "lanes": lane_scores, "best_lane": best_lane,
@@ -683,9 +717,41 @@ def allocate(conn, scored: list[dict], *, verbose: bool = False) -> dict:
                  and s["id"] not in must_ids]
         if not cands:
             continue
-        pick = max(cands, key=lambda c: c["lanes"][c["best_lane"]]["final"])
+        # 公众号列表读得到时，用它真正选的那一篇；读不到才退回官网当日最高分。
+        # 两者的差别正是用户要的那个「公众号帮助筛选文章」——最高分是我们猜的，
+        # 公众号选的是编辑挑的，能拿到就不该用猜的。
+        pick, why = None, ""
+        try:
+            import wechat_api
+            pid, pwhy = wechat_api.get_pick(conn, acct)
+            if pid:
+                hit = [s for s in cands if s["id"] == pid]
+                if hit:
+                    pick, why = hit[0], pwhy or f"{acct} 公众号当日主文"
+        except Exception:                                   # noqa: BLE001
+            pass          # 取数服务不在就当没有编辑信号，绝不因此丢掉这个席位
+        if pick is None:
+            # 退到媒体自己的榜。仍然是「别人的编辑判断」，只是换了个出处——
+            # 比拿我们自己的九维分去猜近得多。
+            #
+            # **必须先按新鲜度收口再比热度**：阅读量是随时间累积的，直接在整个
+            # 一周窗口里取最大值，选出来的永远是窗口里最老的那篇
+            # （实测选中了三天前的稿子，而这是「当日主文」的位子）。
+            # 所以先只看昨日新增，没有才放宽到近三日。
+            for bucket in ("d1", "d3"):
+                withsig = [c for c in cands if has_editorial_signal(acct, c)
+                           and c["time_bucket"] == bucket]
+                if withsig:
+                    pick = max(withsig, key=lambda c: editorial_key(acct, c))
+                    why = (f"{acct} 当日阅读量最高（官网渠道·公众号读不到）"
+                           if acct == "虎嗅" else
+                           f"{acct} 当日自家热榜最靠前（官网渠道·公众号读不到）")
+                    break
+        if pick is None:
+            pick = max(cands, key=lambda c: c["lanes"][c["best_lane"]]["final"])
+            why = f"{acct} 当日主文（官网渠道·无编辑信号，按本站评分选）"
         seen_account.add(acct)
-        pick["must_include"] = f"{acct} 当日主文（官网渠道）"
+        pick["must_include"] = why
         pick["must_account"] = acct
         pick["has_body"] = True
         must.append(pick)

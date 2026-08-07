@@ -474,6 +474,64 @@ def discover(conn, *, days: int = 2, accounts=ACCOUNTS,
     return {"items": out, "freq": freq_hit}
 
 
+# ---------------------------------------------------------------------------
+# 虎嗅 / 36氪：公众号只用来回答「今天选了哪篇」，正文去库里配官网的稿子
+# ---------------------------------------------------------------------------
+
+# 只有官网也在抓的号才有得配。卡兹克只发公众号，配不了，正文得走 C 阶梯。
+SITE_KEYS = {"虎嗅": ("huxiu", "huxiu_mirror"), "36氪": ("36kr", "36kr_hot")}
+_MATCH_MIN = 0.62      # 与 wechat_resolve 同一条线，见那里的说明
+
+
+def match_site_copy(conn, acct: str, title: str, *, days: int = 3) -> tuple:
+    """公众号标题 → 库里同一家官网的那篇稿子。(article_id, 相似度, 标题)。
+
+    **这是整套方案里最省的一环：0 次网络请求。**
+    虎嗅和 36氪 的公众号推的就是自家官网发过的稿，而官网那份我们早就抓了全文
+    （近 14 天各 291、231 篇）。所以微信那边只需要回答「今天选了哪篇」这一个问题，
+    正文根本不用再去网上取——既不碰文章页（那是风控的来源），也不占配额。
+
+    标题要过相似度闸：公众号标题和官网标题经常不完全一致（加前缀、换标点、
+    截断），但也不能只看关键词——宁可配不上留空，也不能张冠李戴。
+    """
+    keys = SITE_KEYS.get(acct)
+    if not keys or not title:
+        return None, 0.0, ""
+    import wechat_resolve
+    rows = conn.execute(
+        "SELECT id, title FROM articles WHERE source_key IN (%s) "
+        "  AND published_at >= datetime('now', ?)"
+        % ",".join("?" * len(keys)), (*keys, f"-{days} day")).fetchall()
+    best, score, btitle = None, 0.0, ""
+    for r in rows:
+        s = wechat_resolve.title_match(title, r["title"] or "")
+        if s > score:
+            best, score, btitle = r["id"], s, r["title"]
+    return (best, score, btitle) if score >= _MATCH_MIN else (None, score, btitle)
+
+
+def record_pick(conn, acct: str, article_id: int, why: str) -> None:
+    """记下「今天这个号选的是这篇」。score.allocate 读它来定直通位。
+
+    存在 meta 里按天存：这是当天的编辑信号，不是文章的属性，
+    塞进 articles 表会让「哪天被选中的」这件事无处安放。
+    """
+    day = (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%Y-%m-%d")
+    conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?,?)",
+                 (f"wechat_pick:{day}:{acct}", f"{article_id}|{why}"))
+    conn.commit()
+
+
+def get_pick(conn, acct: str, day: str | None = None):
+    day = day or (datetime.now(timezone.utc) + timedelta(hours=8)).strftime("%Y-%m-%d")
+    row = conn.execute("SELECT value FROM meta WHERE key=?",
+                       (f"wechat_pick:{day}:{acct}",)).fetchone()
+    if not row or not row[0]:
+        return None, ""
+    aid, _, why = (row[0] or "").partition("|")
+    return (int(aid) if aid.isdigit() else None), why
+
+
 def _fetch_body(conn, link: str, *, verbose: bool = False) -> tuple[str, str]:
     """C 阶梯：拿一篇的正文。(正文, 走的是哪一级)。
 
@@ -576,8 +634,26 @@ def sync(conn, *, days: int = 2, accounts=ACCOUNTS, verbose: bool = False) -> di
     else:
         db.clear_permission_issue(conn, "wechat_freq")
 
-    found = inserted = 0
+    found = inserted = picks = 0
     for acct, items in d["items"].items():
+        # 虎嗅 / 36氪：不入库、不取正文，只把「今天选了哪篇」配到官网那份稿子上。
+        # 它们的公众号推的就是自家官网发过的文章，官网那份我们早有全文；
+        # 再把公众号版本单独入一遍库只会制造重复，还得为正文多打一轮微信请求。
+        if acct in SITE_KEYS:
+            for it in sorted(items, key=lambda x: x["pub"], reverse=True):
+                aid, sim, mt = match_site_copy(conn, acct, it["title"])
+                if aid:
+                    record_pick(conn, acct, aid,
+                                f"{acct} 公众号当日主文（正文取自官网同一篇）")
+                    picks += 1
+                    if verbose:
+                        print(f"  {acct}: 公众号选的是《{it['title'][:28]}》"
+                              f" → 配上官网《{mt[:28]}》(相似 {sim:.2f})")
+                    break
+                if verbose:
+                    print(f"  {acct}: 《{it['title'][:28]}》在库里配不到官网稿"
+                          f"（最高相似 {sim:.2f}，门槛 {_MATCH_MIN}）")
+            continue
         for it in items:
             found += 1
             _, new = _upsert(conn, link=it["link"], title=it["title"],
@@ -589,7 +665,8 @@ def sync(conn, *, days: int = 2, accounts=ACCOUNTS, verbose: bool = False) -> di
 
     b = fill_bodies(conn, days=max(days, 3), accounts=accounts, verbose=verbose)
     return dict(ok=True, msg=msg, found=found, inserted=inserted,
-                bodies=b["filled"], freq=d["freq"], subs=sub["total"])
+                bodies=b["filled"], picks=picks, freq=d["freq"],
+                subs=sub["total"])
 
 
 def status(conn) -> int:
