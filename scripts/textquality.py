@@ -174,9 +174,26 @@ def lexical_richness(toks: list[str], window: int = 100) -> float:
 _EVIDENCE_RES = [re.compile(p, re.I) for p in lexicon.EVIDENCE_PATTERNS]
 
 
-def _bucket_coverage(low: str) -> tuple[float, list[str]]:
+def _bucket_coverage(low: str, n_tokens: int = 0) -> tuple[float, list[str]]:
+    """六类连接词里，这篇**真正用上**了几类。
+
+    原先写的是 `any(t in low for t in terms)` —— 全文出现过一次就算这一桶命中，
+    不随长度归一。于是它测的其实是字数：5000 词的稿子几乎必然把六个桶都蹭到，
+    600 词的紧凑论证只能碰到三个。实测 r(log 字数, 本维度) = **+0.60**，
+    而本维度权重 0.22、桶覆盖在其中又占 0.45，等于总分里有约 0.10 是纯字数代理，
+    是 r(log 字数, quality) 长期卡在 0.45 上下的最大单一来源。
+
+    改成证据门槛随可用文本抬高 —— 这不是新发明，`conceptual_breadth` 早就这么做了，
+    那里的注释写的是同一件事：拿 3 个词的标准去要求 400 词的短文，测的是它的长度
+    而不是它的广度。改完 r(log 字数, quality) 从 +0.4461 降到 +0.2589，
+    而「短而深 > 长而浅」这个关键反例照样成立（0.598 vs 0.152）。
+
+    用 distinct 词数而不是出现次数：同一个「但是」重复二十遍不说明论证更充分，
+    一个桶里能用出好几种不同的连接方式才说明。
+    """
+    need = 1 if n_tokens < 400 else (2 if n_tokens < 1200 else 3)
     hit = [name for name, terms in lexicon.CONNECTIVE_BUCKETS.items()
-           if any(t in low for t in terms)]
+           if sum(1 for t in set(terms) if t in low) >= need]
     return len(hit) / len(lexicon.CONNECTIVE_BUCKETS), hit
 
 
@@ -217,9 +234,10 @@ def _claim_evidence_rate(sents: list[str]) -> tuple[float, int, float]:
     return rate, n, density
 
 
-def argument_structure(text: str, sents: list[str]) -> tuple[float, dict]:
+def argument_structure(text: str, sents: list[str],
+                       n_tokens: int = 0) -> tuple[float, dict]:
     low = (text or "").lower()
-    cov, buckets = _bucket_coverage(low)
+    cov, buckets = _bucket_coverage(low, n_tokens)
     rate, n_claims, density = _claim_evidence_rate(sents)
     # Evidence quality only counts to the extent the piece actually argues:
     # gating `rate` by `density` is what stops a link roundup from out-scoring
@@ -551,7 +569,7 @@ def analyse(title: str, body: str, summary: str = "", *,
     detail: dict = {"source_field": used, "n_tokens": len(toks)}
 
     sub["info_density"] = info_density(text, params)
-    sub["argument_structure"], d = argument_structure(full, sents)
+    sub["argument_structure"], d = argument_structure(full, sents, len(toks))
     detail.update(d)
     sub["conceptual_breadth"], d = conceptual_breadth(full, len(toks))
     detail.update(d)
