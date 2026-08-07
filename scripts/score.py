@@ -272,6 +272,19 @@ def wechat_account(rec: dict) -> str:
     return ""
 
 
+# 同一家媒体的官网/镜像渠道。用 source_key 而不是 source 里搜名字：
+# 「公众号：虎嗅」和「虎嗅」两个 source 都含"虎嗅"，靠子串分不开渠道。
+SITE_KEYS = {
+    "huxiu": "虎嗅", "huxiu_mirror": "虎嗅",
+    "36kr": "36氪", "36kr_hot": "36氪",
+}
+
+
+def site_account(rec: dict) -> str:
+    """这一篇是不是某个必收号的**官网**稿子。"""
+    return SITE_KEYS.get(rec.get("source_key") or "", "")
+
+
 def genre_of(rec: dict) -> tuple[str, str]:
     """essay (深度长文) or news (只报事实)? Decided by content, never by length.
 
@@ -646,17 +659,45 @@ def allocate(conn, scored: list[dict], *, verbose: bool = False) -> dict:
         if s["id"] in must_ids:
             continue
         s["must_include"] = why
+        s["must_account"] = acct
         s["has_body"] = len(s.get("body_text") or "") > 400
         must.append(s)
         must_ids.add(s["id"])
+
+    # 公众号渠道读不到时的替补：用同一家媒体**官网**当日最高分长文顶上。
+    #
+    # 为什么需要：虎嗅和 36氪 的公众号列表接口撞在微信的账号级限频上
+    # （`ret=200013 freq control`，实测跨 24 小时未解），而它们的内容本身
+    # 一点不缺——近 14 天官网分别有 291、231 篇，正文齐全。丢掉的只是
+    # 「公众号今天选了哪篇」这个编辑信号，那就用官网当日最高分顶上，
+    # 而不是让这两个号的席位整天空着。
+    #
+    # 标注写明「官网渠道」，页面上一眼能看出这不是公众号选的——
+    # 宁可说清楚是替补，也不假装成公众号主文。
+    for acct in MUST_ACCOUNTS:
+        if acct in seen_account:
+            continue
+        cands = [s for s in fresh
+                 if site_account(s) == acct and s["genre"] == "essay"
+                 and len(s.get("body_text") or "") > 400
+                 and s["id"] not in must_ids]
+        if not cands:
+            continue
+        pick = max(cands, key=lambda c: c["lanes"][c["best_lane"]]["final"])
+        seen_account.add(acct)
+        pick["must_include"] = f"{acct} 当日主文（官网渠道）"
+        pick["must_account"] = acct
+        pick["has_body"] = True
+        must.append(pick)
+        must_ids.add(pick["id"])
     # 直通不是无限量。aihot 精选池是 7 天窗口、首轮可能积压近百条，一天塞不下；
     # 没进的留在 status='scored'，次日仍算「新增」，直到进过一次为止。
-    must.sort(key=lambda s: (0 if wechat_account(s) else 1,
+    must.sort(key=lambda s: (0 if s.get("must_account") else 1,
                              s["age_days"] if s["age_days"] is not None else 1e9))
-    # 公众号主文拿洞见的保底席（最多 3 个号各一篇）。aihot 精选整体是纯 AI 题材，
+    # 三个必收号的主文拿洞见的保底席（每号一篇）。aihot 精选整体是纯 AI 题材，
     # 若也占满洞见，AI:非AI 就永远做不到 6:6 —— 所以它保证「进简报」，
     # 优先补洞见的 AI 名额，装不下的转新闻，再装不下的留到次日。
-    must_wechat = [s for s in must if wechat_account(s) and s["genre"] == "essay"
+    must_wechat = [s for s in must if s.get("must_account") and s["genre"] == "essay"
                    and s["has_body"]]
     must_aihot = [s for s in must if s not in must_wechat]
     room_ai = max(0, q["insight_ai"] - sum(1 for s in must_wechat if s["lane"] == "ai"))

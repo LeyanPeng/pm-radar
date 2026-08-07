@@ -88,6 +88,30 @@ def stage_digest(conn, date: str) -> dict:
             "explore": len(sel["explore"]), "evergreen": len(sel["evergreen"])}
 
 
+def unstage(conn, date: str) -> int:
+    """把今天的定版回滚，好重新选一次。
+
+    为什么需要：`stage_digest` 一旦跑过，被选中的文章就进了「永不重复」台账
+    （status='published'），下次打分直接看不到它们。所以想拿新的分配规则重选
+    今天，必须先把今天这一笔从台账里撤掉——否则重选出来的是"今天剩下的"，
+    而不是"今天最好的"。
+
+    只撤 first_date 等于今天的行：更早定版过的文章本来就不该回到候选池。
+    Claude 已经写好的摘要会一起丢掉，所以有摘要时要先问过。
+    """
+    ids = [r["article_id"] for r in conn.execute(
+        "SELECT article_id FROM digests WHERE date=?", (date,))]
+    conn.execute("DELETE FROM published WHERE first_date=?", (date,))
+    conn.execute("DELETE FROM digests WHERE date=?", (date,))
+    for i in ids:
+        conn.execute("UPDATE articles SET status='scored' "
+                     "WHERE id=? AND status='published'", (i,))
+    conn.execute("DELETE FROM checkpoints WHERE run_date=? AND stage='daily' "
+                 "AND key='stage_digest'", (date,))
+    conn.commit()
+    return len(ids)
+
+
 def run(*, resume: bool = True, skip_guard: bool = False,
         only: list[str] | None = None, verbose: bool = False) -> int:
     if not skip_guard:
@@ -239,8 +263,29 @@ def main() -> int:
     ap.add_argument("--skip-guard", action="store_true",
                     help="忽略睡眠/息屏门禁（调试用）")
     ap.add_argument("--only", default="", help="逗号分隔的阶段名")
+    ap.add_argument("--restage", action="store_true",
+                    help="回滚今天的定版并重新选一次（会丢弃已写的摘要）")
     ap.add_argument("--verbose", "-v", action="store_true")
     a = ap.parse_args()
+    if a.restage:
+        conn = db.connect()
+        db.init(conn)
+        date = today_bj()
+        n_v = conn.execute(
+            "SELECT COUNT(*) c FROM digests WHERE date=? AND verdict IS NOT NULL",
+            (date,)).fetchone()["c"]
+        if n_v:
+            print(f"⚠️ 今天已有 {n_v} 条写好的摘要，重选会丢掉它们。"
+                  f"确认要重选就先手动清空 verdict，或换一天再说。")
+            return 1
+        n = unstage(conn, date)
+        print(f"已回滚今天的定版（{n} 条），重新分配中 …")
+        r = stage_digest(conn, date)
+        db.checkpoint_set(conn, date, "daily", "stage_digest", True,
+                          r["insights"] + r["news"])
+        print(f"✅ 洞见 {r['insights']} 篇 · 新闻 {r['news']} 条")
+        conn.close()
+        return 0
     try:
         return run(resume=not a.no_resume, skip_guard=a.skip_guard,
                    only=[s for s in a.only.split(",") if s] or None,

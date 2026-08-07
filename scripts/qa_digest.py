@@ -386,12 +386,42 @@ def check_mustinclude(conn, date: str) -> tuple[bool, list[str]]:
                 if not score.time_bucket(age, settings())[0]:
                     continue
                 full = conn.execute(
-                    "SELECT title, url_canonical, raw_summary, body_text, source_key "
-                    "  FROM articles WHERE id=?", (r["id"],)).fetchone()
+                    "SELECT title, url_canonical, raw_summary, body_text, source_key, "
+                    "       lane FROM articles WHERE id=?", (r["id"],)).fetchone()
+                # 题材闸也要照抄 allocate。直通只是免掉九维排序，**不免硬门**：
+                # 《宇树科技科创板发行价定为 150.8 元/股》是 aihot 精选没错，
+                # 但 biz_topic 判它是财经题材，分配器根本没让它进候选池。
+                # 检查这边不跟着判，就会把它算成"在排队"，然后指控分配器让位——
+                # 一条本来就该被剔掉的条目，逼着人去修一个不存在的 bug。
+                if full["lane"] == "biz" and not score.biz_topic(dict(full))[0]:
+                    continue
+                if score.generic_page(dict(full)):
+                    continue
                 g, _ = score.genre_of(dict(full))
                 elig = ("insight" if (r["bl"] or 0) > BODY_MIN and g == "essay"
                         else "news")
                 queued.append((lanes.get(r["id"], "ai"), r["title"], elig))
+
+    # 三个必收号里，公众号渠道没给出主文的（微信限频时是常态），
+    # 官网渠道的替补必须顶上。判据跟 score.allocate 的替补分支一致：
+    # 只要当天有该号的官网长文可选，简报里就必须出现它的一篇。
+    dig_accts = {score.wechat_account(dict(r)) or score.site_account(dict(r))
+                 for r in dig}
+    for acct in score.MUST_ACCOUNTS:
+        if acct in seen_acct or acct in dig_accts:
+            continue
+        keys = [k for k, v in score.SITE_KEYS.items() if v == acct]
+        if not keys:
+            continue          # 卡兹克只有公众号一条渠道，没有官网替补可言
+        avail = conn.execute(
+            "SELECT COUNT(*) c FROM articles WHERE source_key IN (%s) "
+            "  AND LENGTH(COALESCE(body_text,'')) > ? "
+            "  AND published_at >= datetime('now','-2 days')"
+            % ",".join("?" * len(keys)), (*keys, BODY_MIN)).fetchone()["c"]
+        if avail:
+            wechat_missed.append(
+                (f"{acct} 当日主文", f"（官网渠道当天有 {avail} 篇可选）",
+                 "公众号和官网两条渠道都没进简报"))
 
     # 两种让位都算失败：
     #   ① 位置给了非直通条目，而同 lane 的直通还在排队
