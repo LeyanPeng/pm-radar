@@ -2,6 +2,15 @@
 
 面向 AI 产品经理的每日资讯筛选与摘要产品。零第三方依赖（Python 标准库 + curl）。
 
+> **第一次接手这个项目？**
+> 按这个顺序读：
+> 1. [`docs/HANDOFF.md`](docs/HANDOFF.md) — 背景、开发进程、架构、每个文件干什么
+> 2. [`AGENTS.md`](AGENTS.md) — 三条红线、判卷文件、验收命令（**工具中立**，
+>    Codex / Cursor / Claude Code 都读这一份）
+> 3. [`BLOCKED.md`](BLOCKED.md) — 当前卡在哪、哪些要用户拍板
+>
+> 运维相关（计划任务、外部服务、换平台要改什么）见 [`ops/README.md`](ops/README.md)。
+
 ## 每天会发生什么
 
 | 时间 | 谁 | 做什么 |

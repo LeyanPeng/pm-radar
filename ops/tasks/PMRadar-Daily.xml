@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="UTF-16"?>
+
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+
+  <RegistrationInfo>
+
+    <Author>PM Radar</Author>
+
+    <Description>PM Radar 每日抓取与打分（不唤醒电脑；睡眠/锁屏/息屏时自动跳过）</Description>
+
+    <URI>\PMRadar-Daily</URI>
+
+  </RegistrationInfo>
+
+  <Principals>
+
+    <Principal id="Author">
+
+      <UserId>__USER_SID__</UserId>
+
+      <LogonType>InteractiveToken</LogonType>
+
+    </Principal>
+
+  </Principals>
+
+  <Settings>
+
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+
+    <ExecutionTimeLimit>PT2H</ExecutionTimeLimit>
+
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+
+    <RestartOnFailure>
+
+      <Count>3</Count>
+
+      <Interval>PT15M</Interval>
+
+    </RestartOnFailure>
+
+    <StartWhenAvailable>true</StartWhenAvailable>
+
+    <RunOnlyIfNetworkAvailable>true</RunOnlyIfNetworkAvailable>
+
+    <IdleSettings>
+
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+
+      <RestartOnIdle>false</RestartOnIdle>
+
+    </IdleSettings>
+
+    <UseUnifiedSchedulingEngine>true</UseUnifiedSchedulingEngine>
+
+  </Settings>
+
+  <Triggers>
+
+    <CalendarTrigger>
+
+      <StartBoundary>2026-01-01T07:40:00</StartBoundary>
+
+      <ScheduleByDay>
+
+        <DaysInterval>1</DaysInterval>
+
+      </ScheduleByDay>
+
+    </CalendarTrigger>
+
+  </Triggers>
+
+  <Actions Context="Author">
+
+    <Exec>
+
+      <Command>__USERPROFILE__\AppData\Local\Programs\Python\Python314\pythonw.exe</Command>
+
+      <Arguments>"__USERPROFILE__\pm-radar\scripts\daily.py"</Arguments>
+
+      <WorkingDirectory>__USERPROFILE__\pm-radar</WorkingDirectory>
+
+    </Exec>
+
+  </Actions>
+
+</Task>

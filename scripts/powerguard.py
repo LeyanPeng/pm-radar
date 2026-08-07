@@ -27,12 +27,23 @@ import ctypes
 import os
 import subprocess
 import sys
-from ctypes import wintypes
 from dataclasses import dataclass
 
 import _bootstrap  # noqa: F401
 
 IS_WINDOWS = os.name == "nt"
+
+# `ctypes.wintypes` 在非 Windows 上 import 就抛 ValueError —— 放在模块顶层的话，
+# 这个文件在 macOS/Linux 上连 import 都过不去，而 daily.py 每一个入口都 import 它，
+# 等于整个项目在非 Windows 上直接起不来。各个探测函数本来就有 IS_WINDOWS 分支，
+# 缺的只是让类型定义也跟着分支走。
+if IS_WINDOWS:
+    from ctypes import wintypes
+else:                                    # 占位，只为让下面的 Structure 定义能成立
+    class _Fake:
+        UINT = DWORD = ctypes.c_uint
+        BYTE = ctypes.c_ubyte
+    wintypes = _Fake()                   # type: ignore[assignment]
 
 EXIT_ACTIVE = 0
 EXIT_DEFER = 3

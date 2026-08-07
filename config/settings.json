@@ -187,5 +187,16 @@
     "timezone": "Asia/Shanghai",
     "markdown": true,
     "html": true
+  },
+  "llm": {
+    "_comment": "可选的第二条路：无人值守写摘要，或换用别家模型。默认关闭——主路是编码 agent 读 data/shortlist.json 自己写，那条路能真的把原文读一遍再引用，质量更高。密钥只从环境变量读，不要写进这个文件。",
+    "enabled": false,
+    "api_style": "openai",
+    "base_url": "https://api.deepseek.com/v1",
+    "model": "deepseek-chat",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "temperature": 0.2,
+    "max_tokens": 4096,
+    "timeout_sec": 120
   }
 }

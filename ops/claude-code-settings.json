@@ -1,0 +1,40 @@
+{
+  "enabledPlugins": {
+    "claude-mem@thedotmack": true
+  },
+  "permissions": {
+    "allow": [
+      "Bash(cd C:\\Users\\22300\\pm-radar)",
+      "PowerShell(cd C:\\Users\\22300\\pm-radar)",
+      "Bash(python scripts/powerguard.py *)",
+      "PowerShell(python scripts/powerguard.py *)",
+      "Bash(python scripts/daily.py *)",
+      "PowerShell(python scripts/daily.py *)",
+      "Bash(python scripts/collect.py *)",
+      "PowerShell(python scripts/collect.py *)",
+      "Bash(python scripts/wechat_inbox.py *)",
+      "PowerShell(python scripts/wechat_inbox.py *)",
+      "Bash(python scripts/qa_digest.py *)",
+      "PowerShell(python scripts/qa_digest.py *)",
+      "Bash(python scripts/render.py *)",
+      "PowerShell(python scripts/render.py *)",
+      "Bash(python scripts/learn.py *)",
+      "PowerShell(python scripts/learn.py *)",
+      "Bash(python scripts/permissions.py *)",
+      "PowerShell(python scripts/permissions.py *)",
+      "Bash(python scripts/notion_sync.py *)",
+      "PowerShell(python scripts/notion_sync.py *)",
+      "Bash(python scripts/server.py *)",
+      "PowerShell(python scripts/server.py *)",
+      "Bash(curl -s https://r.jina.ai/*)",
+      "Bash(curl -s \"https://r.jina.ai/*)",
+      "Bash(python -c *)",
+      "PowerShell(python -c *)",
+      "Bash(tasklist*)",
+      "PowerShell(tasklist*)",
+      "PowerShell(Get-Process*)",
+      "WebFetch",
+      "mcp__pencil"
+    ]
+  }
+}

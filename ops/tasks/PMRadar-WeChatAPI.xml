@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="UTF-16"?>
+
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+
+  <RegistrationInfo>
+
+    <Author>PM Radar</Author>
+
+    <Description>公众号取数服务 wechat-download-api（127.0.0.1:5000），开机登录后常驻</Description>
+
+    <URI>\PMRadar-WeChatAPI</URI>
+
+  </RegistrationInfo>
+
+  <Principals>
+
+    <Principal id="Author">
+
+      <UserId>__USER_SID__</UserId>
+
+      <LogonType>InteractiveToken</LogonType>
+
+    </Principal>
+
+  </Principals>
+
+  <Settings>
+
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+
+    <RestartOnFailure>
+
+      <Count>3</Count>
+
+      <Interval>PT15M</Interval>
+
+    </RestartOnFailure>
+
+    <StartWhenAvailable>true</StartWhenAvailable>
+
+    <RunOnlyIfNetworkAvailable>true</RunOnlyIfNetworkAvailable>
+
+    <IdleSettings>
+
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+
+      <RestartOnIdle>false</RestartOnIdle>
+
+    </IdleSettings>
+
+    <UseUnifiedSchedulingEngine>true</UseUnifiedSchedulingEngine>
+
+  </Settings>
+
+  <Triggers>
+
+    <LogonTrigger>
+
+      <Delay>PT2M</Delay>
+
+      <Repetition>
+
+        <Interval>PT30M</Interval>
+
+      </Repetition>
+
+      <UserId>__DOMAIN_USER__</UserId>
+
+    </LogonTrigger>
+
+  </Triggers>
+
+  <Actions Context="Author">
+
+    <Exec>
+
+      <Command>__USERPROFILE__\tools\wechat-download-api\.venv\Scripts\pythonw.exe</Command>
+
+      <Arguments>"app.py"</Arguments>
+
+      <WorkingDirectory>__USERPROFILE__\tools\wechat-download-api</WorkingDirectory>
+
+    </Exec>
+
+  </Actions>
+
+</Task>

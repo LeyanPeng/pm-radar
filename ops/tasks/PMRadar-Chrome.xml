@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="UTF-16"?>
+
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+
+  <RegistrationInfo>
+
+    <Author>PM Radar</Author>
+
+    <Description>PM Radar 取公众号正文用的常驻 Chrome（CDP 9333，独立配置目录）</Description>
+
+    <URI>\PMRadar-Chrome</URI>
+
+  </RegistrationInfo>
+
+  <Principals>
+
+    <Principal id="Author">
+
+      <UserId>__USER_SID__</UserId>
+
+      <LogonType>InteractiveToken</LogonType>
+
+    </Principal>
+
+  </Principals>
+
+  <Settings>
+
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+
+    <RestartOnFailure>
+
+      <Count>3</Count>
+
+      <Interval>PT15M</Interval>
+
+    </RestartOnFailure>
+
+    <StartWhenAvailable>true</StartWhenAvailable>
+
+    <RunOnlyIfNetworkAvailable>true</RunOnlyIfNetworkAvailable>
+
+    <IdleSettings>
+
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+
+      <RestartOnIdle>false</RestartOnIdle>
+
+    </IdleSettings>
+
+    <UseUnifiedSchedulingEngine>true</UseUnifiedSchedulingEngine>
+
+  </Settings>
+
+  <Triggers>
+
+    <LogonTrigger>
+
+      <Delay>PT3M</Delay>
+
+      <Repetition>
+
+        <Interval>PT30M</Interval>
+
+      </Repetition>
+
+      <UserId>__DOMAIN_USER__</UserId>
+
+    </LogonTrigger>
+
+  </Triggers>
+
+  <Actions Context="Author">
+
+    <Exec>
+
+      <Command>C:\Program Files\Google\Chrome\Application\chrome.exe</Command>
+
+      <Arguments>--remote-debugging-port=9333 --user-data-dir="__USERPROFILE__\.wechat-reader\profiles\default" --no-first-run --no-default-browser-check about:blank</Arguments>
+
+      <WorkingDirectory>C:\Program Files\Google\Chrome\Application</WorkingDirectory>
+
+    </Exec>
+
+  </Actions>
+
+</Task>
