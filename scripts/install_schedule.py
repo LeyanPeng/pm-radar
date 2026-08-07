@@ -57,6 +57,27 @@ WECHAT_API_DIR = os.path.join(os.path.expanduser("~"), "tools",
                               "wechat-download-api")
 WECHAT_API_PY = os.path.join(WECHAT_API_DIR, ".venv", "Scripts", "pythonw.exe")
 
+# 常驻的带调试端口 Chrome。公众号长链（/s?__biz=）的正文只有真实浏览器
+# 拿得到——urllib 无论什么 UA 都只回 17.7KB 空壳，wechat-download-api 的
+# /api/article 会撞「触发微信安全验证」。挂到这个已过验证的会话上才读得到。
+#
+# 端口用 9333 不用 9222：本机 Tabbit Browser 占着 9222，且占的不是 DevTools
+# （探 /json/version 回 404），撞上去只会被误判成"CDP 坏了"。
+CHROME_TASK = "PMRadar-Chrome"
+CHROME_PORT = 9333
+CHROME_PROFILE = os.path.join(os.path.expanduser("~"), ".wechat-reader",
+                              "profiles", "default")
+CHROME_EXE = next(
+    (p for p in (
+        os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"),
+                     "Google", "Chrome", "Application", "chrome.exe"),
+        os.path.join(os.environ.get("ProgramFiles(x86)",
+                                    r"C:\Program Files (x86)"),
+                     "Google", "Chrome", "Application", "chrome.exe"),
+        os.path.join(os.environ.get("LOCALAPPDATA", ""),
+                     "Google", "Chrome", "Application", "chrome.exe"),
+    ) if os.path.exists(p)), "")
+
 TASK_XML = """<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
@@ -131,6 +152,16 @@ SERVER_TRIGGER = """    <LogonTrigger>
       </Repetition>
     </LogonTrigger>"""
 
+
+CHROME_TRIGGER = """    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>{user}</UserId>
+      <Delay>PT3M</Delay>
+      <Repetition>
+        <Interval>PT30M</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+    </LogonTrigger>"""
 
 WECHAT_TRIGGER = """    <LogonTrigger>
       <Enabled>true</Enabled>
@@ -213,6 +244,20 @@ def install() -> int:
     else:
         print(f"·  {WECHAT_TASK} 跳过：{WECHAT_API_DIR} 下没装好虚拟环境")
 
+    if CHROME_EXE:
+        ok5, m5 = _register(
+            CHROME_TASK,
+            f"PM Radar 取公众号正文用的常驻 Chrome（CDP {CHROME_PORT}，独立配置目录）",
+            CHROME_TRIGGER,
+            f'--remote-debugging-port={CHROME_PORT} '
+            f'--user-data-dir="{CHROME_PROFILE}" --no-first-run '
+            f'--no-default-browser-check about:blank',
+            limit="PT0S", python=CHROME_EXE,
+            cwd=os.path.dirname(CHROME_EXE))
+        print(f"{'✅' if ok5 else '❌'} {CHROME_TASK} (登录 +3 分钟，常驻) — {m5}")
+    else:
+        print(f"·  {CHROME_TASK} 跳过：没找到 chrome.exe")
+
     if ok1 and ok2:
         print("\n已生效的行为：")
         print("  • 睡眠中不唤醒电脑（WakeToRun=false）")
@@ -238,14 +283,16 @@ def install() -> int:
 
 
 def uninstall() -> int:
-    for name in (DAILY_TASK, RESUME_TASK, SERVER_TASK, WECHAT_TASK):
+    for name in (DAILY_TASK, RESUME_TASK, SERVER_TASK, WECHAT_TASK,
+                 CHROME_TASK):
         res = _run(["schtasks", "/Delete", "/TN", name, "/F"])
         print(f"{'✅' if res.returncode == 0 else '·'} 删除 {name}")
     return 0
 
 
 def status() -> int:
-    for name in (DAILY_TASK, RESUME_TASK, SERVER_TASK, WECHAT_TASK):
+    for name in (DAILY_TASK, RESUME_TASK, SERVER_TASK, WECHAT_TASK,
+                 CHROME_TASK):
         res = _run(["schtasks", "/Query", "/TN", name, "/V", "/FO", "LIST"])
         if res.returncode != 0:
             print(f"❌ {name}: 未注册")

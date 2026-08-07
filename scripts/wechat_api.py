@@ -171,6 +171,12 @@ def full_text(url: str) -> tuple[str, str, str | None]:
 # ---------------------------------------------------------------------------
 
 READER_DIR = os.path.join(os.path.expanduser("~"), "tools", "wechat-reader")
+# 挂到常驻 Chrome 的调试端口。**不是 9222**——本机的 Tabbit Browser 已经占了
+# 9222（占的还不是 DevTools，探 /json/version 会回 404，很容易误判成"CDP 坏了"）。
+READER_CDP = os.environ.get("PMRADAR_CDP", "http://127.0.0.1:9333")
+# 连着读会被微信弹验证。实测 3 秒间隔 8 篇里成 4 篇，25 秒间隔剩下 4 篇里成 3 篇。
+# 这一维只能靠慢，快不了——每天要补的本来也就一两篇。
+READER_GAP_SEC = 25
 
 
 def full_text_via_reader(url: str, *, timeout: int = 90) -> tuple[str, str, str]:
@@ -181,6 +187,11 @@ def full_text_via_reader(url: str, *, timeout: int = 90) -> tuple[str, str, str]
     你已登录、已验证的 Chrome 上读，返回结构化状态（ok / captcha_required /
     rate_limited），而不是静默给一段空白。
 
+    用 attach 策略而不是 launch：launch 会另起一个干净实例，那个实例没过验证，
+    等于白跑。attach 挂的是常驻的那个已验证会话。
+    实测同一条长链，urllib 拿回 17.7KB 空壳，这条路拿回全文（status=ok，
+    作者字段都对得上）。
+
     要求 Chrome 开着调试端口。没开时它返回 browser_not_ready，
     调用方据此记权限清单，不静默失败。
     """
@@ -189,6 +200,7 @@ def full_text_via_reader(url: str, *, timeout: int = 90) -> tuple[str, str, str]
     try:
         proc = subprocess.run(
             ["uv", "run", "wechat-reader", "read", url, "--json",
+             "--strategy", "attach", "--cdp-url", READER_CDP,
              "--timeout", str(timeout)],
             cwd=READER_DIR, capture_output=True, text=True,
             encoding="utf-8", errors="ignore", timeout=timeout + 60,
@@ -285,6 +297,7 @@ def sync(conn, *, days: int = 2, accounts=ACCOUNTS, verbose: bool = False) -> di
             if not body:
                 # API 撞安全验证时转真实浏览器。两个工具是互补的：
                 # 前者负责"发现"（searchbiz/appmsg），后者负责"过验证拿正文"。
+                time.sleep(READER_GAP_SEC)
                 body, t2, st = full_text_via_reader(link)
                 title = title or t2
                 if body:
