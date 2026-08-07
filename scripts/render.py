@@ -228,8 +228,13 @@ def _card(r, favs: set[int]) -> str:
         chips.append('<span class="chip ai">AI</span>')
     else:
         chips.append('<span class="chip biz">商业</span>')
-    if r["source_tier"] == "S":
-        chips.append('<span class="chip mp">公众号直通</span>')
+    # 徽章说的是**直通的理由**，不是信源层级。以前拿 source_tier=='S' 推，
+    # 结果虎嗅镜像的普通稿也顶着「公众号直通」——既不是公众号，也不是直通。
+    # 现在照 allocate 写下的原文显示：公众号读得到就写公众号，读不到走官网替补
+    # 就写官网渠道，让人一眼看出这篇是替补而不是编辑选的。
+    why = r["must_include"] if "must_include" in r.keys() else None
+    if why:
+        chips.append(f'<span class="chip mp">⭐ {esc(why)}</span>')
     if r["weight_lane"] == "evergreen":
         chips.append('<span class="chip">长青</span>')
     if "is_explore" in r.keys() and r["is_explore"]:
@@ -399,9 +404,9 @@ def page(conn, *, title: str, body: str, date: str, active: str = "today") -> st
 def digest_body(conn, date: str, favs: set[int]) -> str:
     ins = conn.execute(
         """SELECT d.article_id, d.tier, d.position, d.headline, d.verdict,
-                  d.excerpt, d.is_explore, a.title, a.source, a.source_tier,
-                  a.lane, a.weight_lane, a.published_at, a.paywalled,
-                  a.paywall_resolution, a.raw_summary
+                  d.excerpt, d.is_explore, d.must_include, a.title, a.source,
+                  a.source_tier, a.lane, a.weight_lane, a.published_at,
+                  a.paywalled, a.paywall_resolution, a.raw_summary
              FROM digests d JOIN articles a ON a.id=d.article_id
             WHERE d.date=? AND d.module='insight'
             ORDER BY d.tier, d.position""", (date,)).fetchall()

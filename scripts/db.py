@@ -86,6 +86,7 @@ DDL = [
         verdict     TEXT,              -- "值不值得看" 2-3 sentences
         excerpt     TEXT,              -- 原文摘抄 (JSON list of quotes)
         is_explore  INTEGER DEFAULT 0,
+        must_include TEXT,              -- 直通原因，原样显示给用户
         position    INTEGER,
         PRIMARY KEY (date, article_id),
         FOREIGN KEY (article_id) REFERENCES articles(id)

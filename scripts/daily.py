@@ -58,21 +58,24 @@ def stage_digest(conn, date: str) -> dict:
     sel = score_mod.allocate(conn, scored)
 
     conn.execute("DELETE FROM digests WHERE date=?", (date,))
+    # must_include 要落库：页面上那枚徽章过去是拿 source_tier=='S' 推的，
+    # 于是虎嗅镜像的普通稿也被标成「公众号直通」——而它既不是公众号，也不是直通。
+    # 直通的**理由**只有分配器知道，不存下来就只能靠猜。
     for pos, c in enumerate(sel["insights"]):
         conn.execute(
             """INSERT OR REPLACE INTO digests
                (date, article_id, module, tier, headline, verdict, excerpt,
-                is_explore, position)
-               VALUES (?,?,'insight',?,?,NULL,NULL,?,?)""",
+                is_explore, must_include, position)
+               VALUES (?,?,'insight',?,?,NULL,NULL,?,?,?)""",
             (date, c["id"], c.get("tier", 3), c["title"],
-             1 if c.get("is_explore") else 0, pos))
+             1 if c.get("is_explore") else 0, c.get("must_include"), pos))
     for pos, c in enumerate(sel["news"]):
         conn.execute(
             """INSERT OR REPLACE INTO digests
                (date, article_id, module, tier, headline, verdict, excerpt,
-                is_explore, position)
-               VALUES (?,?,'news',NULL,?,NULL,NULL,0,?)""",
-            (date, c["id"], c["title"], pos))
+                is_explore, must_include, position)
+               VALUES (?,?,'news',NULL,?,NULL,NULL,0,?,?)""",
+            (date, c["id"], c["title"], c.get("must_include"), pos))
 
     # The永不重复 ledger: once staged, an article can never be selected again.
     for c in sel["insights"] + sel["news"]:
