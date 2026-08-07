@@ -28,7 +28,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import subprocess
 import sys
 import time
 import urllib.error
@@ -164,6 +166,43 @@ def full_text(url: str) -> tuple[str, str, str | None]:
     return body, (d.get("title") or "").strip(), d.get("publish_time_str")
 
 
+# ---------------------------------------------------------------------------
+# 兜底：wechat-reader（真实浏览器会话）
+# ---------------------------------------------------------------------------
+
+READER_DIR = os.path.join(os.path.expanduser("~"), "tools", "wechat-reader")
+
+
+def full_text_via_reader(url: str, *, timeout: int = 90) -> tuple[str, str, str]:
+    """(正文, 标题, 状态)。状态原样透出，便于区分"读到了"和"要你去验证"。
+
+    为什么需要这条兜底：wechat-download-api 的 `/api/article` 对长链会撞
+    「触发微信安全验证」——那道验证只有真实浏览器能过。wechat-reader 挂到
+    你已登录、已验证的 Chrome 上读，返回结构化状态（ok / captcha_required /
+    rate_limited），而不是静默给一段空白。
+
+    要求 Chrome 开着调试端口。没开时它返回 browser_not_ready，
+    调用方据此记权限清单，不静默失败。
+    """
+    if not os.path.isdir(READER_DIR):
+        return "", "", "not_installed"
+    try:
+        proc = subprocess.run(
+            ["uv", "run", "wechat-reader", "read", url, "--json",
+             "--timeout", str(timeout)],
+            cwd=READER_DIR, capture_output=True, text=True,
+            encoding="utf-8", errors="ignore", timeout=timeout + 60,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.TimeoutExpired):
+        return "", "", "reader_failed"
+    try:
+        d = json.loads(proc.stdout or "{}")
+    except ValueError:
+        return "", "", "reader_bad_output"
+    return ((d.get("content") or "").strip(), (d.get("title") or "").strip(),
+            d.get("status") or "unknown")
+
+
 def _iso(ts) -> str | None:
     try:
         return datetime.fromtimestamp(int(ts), timezone.utc).strftime(
@@ -235,6 +274,23 @@ def sync(conn, *, days: int = 2, accounts=ACCOUNTS, verbose: bool = False) -> di
                              # 反过来写会对每篇已完成的文章白打一次微信请求，
                              # 而限频正是这么撞上的。
             body, title, _ = full_text(link)
+            if not body:
+                # API 撞安全验证时转真实浏览器。两个工具是互补的：
+                # 前者负责"发现"（searchbiz/appmsg），后者负责"过验证拿正文"。
+                body, t2, st = full_text_via_reader(link)
+                title = title or t2
+                if not body and st in ("captcha_required", "browser_not_ready",
+                                       "not_installed"):
+                    db.record_permission_issue(
+                        conn, "wechat_reader",
+                        "公众号正文需要真实浏览器过一次微信验证",
+                        f"长链正文取不到（{st}）；短链不受影响",
+                        "开一个带调试端口的 Chrome，在里面手动打开任意一篇公众号"
+                        "文章完成一次微信验证，之后本机自动复用该会话。命令："
+                        'chrome.exe --remote-debugging-port=9222 '
+                        '--user-data-dir="%USERPROFILE%\\.wechat-reader'
+                        '\\profiles\\default"')
+                    conn.commit()
             title = title or (a.get("title") or "").strip()
             if row:
                 if body:
