@@ -130,7 +130,11 @@ SITE_RULES: dict[str, SiteRule] = {
         listing_urls=["https://www.huxiu.com/article/"],
         path_re=r"huxiu\.com/article/\d+",
         min_title_len=0,
-        fetch_detail=False,
+        # 2026-08-07 从 False 改 True。原因是取页通道换了：静态层连列表页都拿不到
+        # （阿里云 WAF 挑战页），谈不上抓详情；现在走常驻浏览器，详情页自然可达。
+        # 这一条很关键——实测首页在 RSS 前面约 280 个文章号，只收位次不收内容的话，
+        # 位次永远匹配不到库里已有的文章（实测 匹配 0 / 未匹配 12）。
+        fetch_detail=True,
         max_items=40,
         hero_ranks=6,
         # Article anchors are image-only (inner text is empty) and __NUXT__
@@ -343,6 +347,32 @@ _META_REV_RE = re.compile(
 _ARTICLE_TAG_RE = re.compile(r"(?is)<article\b[^>]*>(.*?)</article>")
 _MAIN_TAG_RE = re.compile(r"(?is)<main\b[^>]*>(.*?)</main>")
 _P_RE = re.compile(r"(?is)<p\b[^>]*>(.*?)</p>")
+
+
+_TITLE_TAG_RE = re.compile(r"(?is)<title[^>]*>(.*?)</title>")
+_H1_RE = re.compile(r"(?is)<h1[^>]*>(.*?)</h1>")
+# 站名后缀：<title> 常写成「正文标题-虎嗅网」「标题 | 36氪」
+_TITLE_TAIL_RE = re.compile(r"\s*[-–—_|｜]\s*[^-–—_|｜]{1,14}$")
+
+
+def _title_from(text: str) -> str:
+    """从详情页里挖标题。列表页给不出标题的站（虎嗅的卡片是纯图片链接），
+    只能到详情页来取；og:title 最准，其次 <h1>，最后 <title> 去掉站名后缀。"""
+    m = _metas(text)
+    for k in ("og:title", "twitter:title", "title"):
+        v = (m.get(k) or "").strip()
+        if len(v) >= 4:
+            return strip_html(v).strip()
+    h = _H1_RE.search(text or "")
+    if h:
+        v = strip_html(h.group(1)).strip()
+        if len(v) >= 4:
+            return v
+    t = _TITLE_TAG_RE.search(text or "")
+    if t:
+        v = strip_html(t.group(1)).strip()
+        return _TITLE_TAIL_RE.sub("", v).strip() or v
+    return ""
 
 
 def _metas(text: str) -> dict:
@@ -577,10 +607,20 @@ def extract_body(text: str, url: str = "") -> tuple[str, str, str | None]:
 
 def collect(site: str, *, source_key: str, source_name: str,
             http_kw: dict, want_detail: bool = True,
-            listing_url: str | None = None) -> tuple[list[dict], list[str]]:
+            listing_url: str | None = None,
+            fetch_fn=None) -> tuple[list[dict], list[str]]:
+    """`fetch_fn` 让调用方换一条取页通道，解析规则完全复用。
+
+    有几个站的列表页对 urllib 返回的是 JS 挑战页而不是内容（虎嗅 /article/ 是
+    阿里云 WAF），只能让真实浏览器去取。解析那部分两边一模一样，
+    没有理由为此复制一份 SiteRule —— 复制出来的那份迟早跟主份走散。
+    """
     rule = SITE_RULES.get(site)
     if not rule:
         return [], [f"{site}: no SiteRule defined"]
+
+    _get = fetch_fn or (lambda u: fetch(
+        u, accept="text/html,application/xhtml+xml,*/*", **http_kw))
 
     errors: list[str] = []
     merged: dict[str, dict] = {}
@@ -588,7 +628,7 @@ def collect(site: str, *, source_key: str, source_name: str,
 
     listings = [listing_url] if listing_url else rule.listing_urls
     for lurl in listings:
-        res = fetch(lurl, accept="text/html,application/xhtml+xml,*/*", **http_kw)
+        res = _get(lurl)
         if not res.ok:
             errors.append(f"{site} listing {lurl}: {res.error or res.status}")
             continue
@@ -632,21 +672,35 @@ def collect(site: str, *, source_key: str, source_name: str,
         item["placement_slot"] = "kingkong" if rank < rule.hero_ranks else "normal"
         if rule.placement_only:
             item["placement_only"] = True
-            out.append(item)
-            continue
+            if not (want_detail and rule.fetch_detail):
+                out.append(item)
+                continue
+            # placement_only + fetch_detail：先当位次收着，下面若能取到正文
+            # 就把标记摘掉、当正经文章入库。两者并不互斥——
+            # 「列表页只给得出位次」和「详情页给得出全文」是两件事。
         item.setdefault("view_count", None)
         item.setdefault("comment_count", None)
         item.setdefault("categories", [])
         item.setdefault("author", "")
 
         if want_detail and rule.fetch_detail and len(item.get("body_text") or "") < 400:
-            dres = fetch(u, accept="text/html,*/*", **http_kw)
+            # 详情页也走同一条通道：列表页要浏览器才拿得到的站，
+            # 详情页多半也一样，这里用 urllib 会静默拿回挑战页
+            dres = _get(u)
             if dres.ok:
                 body, summary, published = extract_body(dres.text)
                 if len(body) > len(item.get("body_text") or ""):
                     item["body_text"] = body
                 item["raw_summary"] = item.get("raw_summary") or summary
                 item["published_at"] = item.get("published_at") or published
+                if not (item.get("title") or "").strip():
+                    item["title"] = _title_from(dres.text)
+                # 只有版面位、没有内容的条目，拿到正文之后就不再是"只报位次"了 ——
+                # 摘掉这个标记，它才能作为一篇真文章入库。虎嗅首页跑在 RSS 前面
+                # 约 280 个文章号，不让它入库的话，最新那批就只能等 RSS 追上来。
+                if item.get("placement_only") and len(item.get("body_text") or "") >= 400 \
+                        and (item.get("title") or "").strip():
+                    item["placement_only"] = False
             elif dres.status in (404, 410):
                 # A 404 proves this URL is not an article. Mind the Product's
                 # listing links author profiles (/eira-hayward) that match the

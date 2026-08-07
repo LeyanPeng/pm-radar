@@ -115,12 +115,14 @@ SOURCES: list[Source] = [
     Source(
         key="huxiu_home", name="虎嗅·版面位", tier="A", adapter="cdp",
         url="https://www.huxiu.com/article/", site="huxiu", lane_hint="biz",
-        enabled=False, needs_permission="chrome_cdp",
+        enabled=True, needs_permission="chrome_cdp",
         notes="实测 2026-07-30：/article/ 对 urllib 返回阿里云 WAF JS 挑战页"
               "（aliyun_waf_aa/bb meta + 指纹脚本），静态层不可达。我们不绕过 WAF。"
-              "真实浏览器可自然通过 → 归为 CDP 源。关闭时 虎嗅 的版面位次由 RSS "
-              "feed 顺序（placement_rank）兜底，标题/正文/viewCount 均已由 RSS 提供，"
-              "所以关闭它只丢失『首页金刚位』这一个信号。",
+              "真实浏览器可自然通过 → 归为 CDP 源。"
+              "2026-08-07 起真的接上了：scripts/cdp.py（零依赖 CDP 客户端）+ "
+              "常驻 Chrome，实测取回 242KB 渲染后 DOM、12 条版面位，"
+              "WAF 挑战页由浏览器自然执行通过——这是它设计上期望的路径，"
+              "我们不解密不伪造不猜指纹。首页金刚位次现在会喂给 虎嗅 的当日主文排序。",
     ),
     Source(
         key="woshipm", name="人人都是产品经理", tier="A", adapter="rss",
@@ -141,8 +143,11 @@ SOURCES: list[Source] = [
     Source(
         key="zhihu_khazix", name="知乎·Khazix", tier="A", adapter="cdp",
         url="https://www.zhihu.com/people/Khazix", lane_hint="ai",
-        needs_permission="chrome_cdp",
-        notes="静态层 403，必须走 web-access CDP",
+        enabled=False, needs_permission="zhihu_login",
+        notes="2026-08-07 用常驻 Chrome 实测：页面能开，但只回 27KB 且一条回答/文章"
+              "都没有——个人主页要登录态才出内容。另外知乎没有 SiteRule，"
+              "就算登录了也还得先写解析规则。两件事都没做，所以保持关闭，"
+              "并在权限清单里如实写明缺的是登录而不是浏览器。",
     ),
 
     # -- A: 用户指定信源 · 英文 -------------------------------------------------
@@ -192,9 +197,10 @@ SOURCES: list[Source] = [
     Source(
         key="datacamp_podcast", name="DataCamp DataFramed Podcast", tier="A", adapter="cdp",
         url="https://www.datacamp.com/podcast", site="datacamp", lane_hint="ai",
-        enabled=False, needs_permission="chrome_cdp",
+        enabled=True, needs_permission="chrome_cdp",
         notes="实测 2026-07-30：/podcast 与 /blog 均返回 403（首次请求偶尔放行，"
-              "连续请求后稳定拦截 → 边缘反爬）。归为 CDP 源，由真实浏览器获取。",
+              "连续请求后稳定拦截 → 边缘反爬）。归为 CDP 源，由真实浏览器获取。"
+              "2026-08-07 接上常驻 Chrome 后实测取回 12 条，标题正常。",
     ),
     Source(
         key="airtable_articles", name="Airtable · PM Trends", tier="A", adapter="html",
@@ -270,7 +276,15 @@ SOURCES: list[Source] = [
 BY_KEY = {s.key: s for s in SOURCES}
 
 
-def enabled_sources(include_cdp: bool = False) -> list[Source]:
+def enabled_sources(include_cdp: bool = True) -> list[Source]:
+    """默认包含 CDP 源。
+
+    这个开关原先默认 False，是因为当时 CDP 适配器是个空壳——开了也不干活，
+    默认关掉反而少骗人。2026-08-07 起它真的会去取（scripts/cdp.py + 常驻 Chrome），
+    所以该由每个源自己的 `enabled` 决定开不开，而不是被一个全局闸门一刀切。
+    公众号那几个 CDP 源本身就是 enabled=False，不受这次改动影响——
+    它们有账号风险，要开得用户明确点头。
+    """
     out = []
     for s in SOURCES:
         if not s.enabled:

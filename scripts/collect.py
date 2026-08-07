@@ -398,7 +398,7 @@ def collect_evergreen_archive(conn, cfg: dict, http_kw: dict, *,
 # ---------------------------------------------------------------------------
 
 def run(*, only: list[str] | None = None, dry_run: bool = False,
-        verbose: bool = False, resume: bool = False, include_cdp: bool = False,
+        verbose: bool = False, resume: bool = False, include_cdp: bool = True,
         skip_evergreen: bool = False, skip_guard: bool = False) -> int:
     cfg = settings()
     if not skip_guard:
@@ -532,6 +532,12 @@ def run(*, only: list[str] | None = None, dry_run: bool = False,
     # CDP sources: report as a permission gap, never as silent absence.
     cdp_srcs = [s for s in sources.SOURCES
                 if s.adapter == "cdp" and not (include_cdp and s.enabled)]
+    # 已经跑起来的 chrome_cdp 源要主动销项。权限清单里挂着一条早已解决的告警，
+    # 比没有还糟——它让人以为还有事没办，下次真出问题时反而不看了。
+    if not dry_run and any(s.adapter == "cdp" and s.enabled
+                           and s.needs_permission == "chrome_cdp"
+                           for s in sources.SOURCES) and include_cdp:
+        db.clear_permission_issue(conn, "chrome_cdp")
     if cdp_srcs:
         wechat = [s for s in cdp_srcs if s.needs_permission == "wechat_cdp"]
         chrome = [s for s in cdp_srcs if s.needs_permission == "chrome_cdp"]
@@ -540,25 +546,56 @@ def run(*, only: list[str] | None = None, dry_run: bool = False,
             # （mp.weixin.qq.com/s/* 直连 200，见 adapters/html_site.wechat_body），
             # 库里 42/47 篇有全文。CDP 现在只解决「订阅号列表」这一件事 ——
             # 发现那些只发公众号、官网和 aihot 都没收录的推文。
+            # 这条只在「公众号取数服务整个不可用」时才有意义。服务在跑的话，
+            # 订阅列表已经由 scripts/wechat_api.py 走公众平台后台接口拿了，
+            # 用不着这条 CDP 老路——它写的「未接入」早就不成立了。
+            try:
+                import wechat_api
+                served = wechat_api.health(autostart=False)[0]
+            except Exception:                                # noqa: BLE001
+                served = False
+            if served:
+                db.clear_permission_issue(conn, "wechat_cdp")
+                wechat = []
+        if wechat:
             db.record_permission_issue(
                 conn, "wechat_cdp",
                 "公众号「订阅列表」未接入（正文已可取，不影响已发现的文章）",
                 "已收录的公众号文章正文抓取正常；缺的是主动发现能力——"
                 + "、".join(s.extra.get("account", s.name) for s in wechat)
                 + " 如果某天只发公众号、官网和 aihot 都没收录，我们就发现不了它",
-                "可选。开启后由 web-access 读订阅号列表：在 config/settings.json 把 "
-                "wechat.cdp_enabled 改为 true。注意公众号对自动化检测严格，存在账号风险；"
-                "不开也不影响正文质量。",
+                "先确认取数服务在跑：schtasks /Run /TN PMRadar-WeChatAPI，"
+                "再看 http://127.0.0.1:5000/admin.html 是否还在登录态"
+                "（凭证约 4 天过期）。这条 CDP 老路已被它取代，不必单独开。",
             )
         if chrome:
+            # 走到这里说明浏览器**确实**没起来 —— CDP 源本身已经接通了
+            # （scripts/cdp.py + PMRadar-Chrome 常驻），不再是"开关是空的"。
             db.record_permission_issue(
                 conn, "chrome_cdp",
-                "浏览器 CDP 未启用",
-                "缺少：" + "、".join(s.name for s in chrome) + "（静态抓取被 403 拦截）",
-                "运行 web-access skill 的 check-deps.mjs，在 Chrome 弹窗点允许；"
-                "或访问 chrome://inspect/#remote-debugging 勾选允许远程调试。",
+                "常驻浏览器没在跑",
+                "缺少：" + "、".join(s.name for s in chrome)
+                + "（这几个站静态抓取被 WAF / 403 拦截，只能用真实浏览器）",
+                "跑一句 schtasks /Run /TN PMRadar-Chrome 就好；"
+                "它平时由计划任务在登录后 3 分钟拉起、每 30 分钟自愈，"
+                "看到这条说明那一轮正好没赶上。",
             )
-        print(f"  🔒 {len(cdp_srcs)} 个信源需要浏览器权限，已记入权限清单（见简报页顶部）")
+        zhihu = [s for s in cdp_srcs if s.needs_permission == "zhihu_login"]
+        if zhihu:
+            db.record_permission_issue(
+                conn, "zhihu_login",
+                "知乎需要登录态（不是浏览器问题）",
+                "缺少：" + "、".join(s.name for s in zhihu)
+                + "；实测常驻浏览器能打开页面，但个人主页不登录只回 27KB 空壳",
+                "可选。要开的话需要两步：① 在常驻 Chrome（调试端口 9333）里手动登录一次知乎；"
+                "② 给知乎写一条 SiteRule（config 里目前没有），否则拿到 HTML 也解析不出条目。"
+                "不开只影响这一个信源。",
+            )
+        # 说清楚是「还关着」而不是「需要浏览器」——浏览器早就通了，
+        # 这几个关着各有各的原因（公众号有账号风险、知乎缺登录态和解析规则）。
+        n_open = len([s for s in cdp_srcs if s.needs_permission])
+        if n_open:
+            print(f"  🔒 {n_open} 个浏览器信源仍关着（原因见权限清单，简报页顶部）")
 
     if hot_topics and not dry_run:
         n = merge_corroboration(conn, hot_topics, verbose)
@@ -753,8 +790,9 @@ def main() -> int:
     ap.add_argument("--verbose", "-v", action="store_true")
     ap.add_argument("--only", default="", help="逗号分隔的信源 key")
     ap.add_argument("--resume", action="store_true", help="跳过今日已成功的信源")
-    ap.add_argument("--include-cdp", action="store_true",
-                    help="包含需要浏览器的信源（通常由 skill 驱动，不在此处）")
+    ap.add_argument("--no-cdp", dest="include_cdp", action="store_false",
+                    help="不跑需要浏览器的信源（默认是跑的；浏览器由 "
+                         "PMRadar-Chrome 计划任务常驻）")
     ap.add_argument("--skip-evergreen", action="store_true")
     ap.add_argument("--skip-guard", action="store_true",
                     help="跳过睡眠/息屏门禁（调试用）")

@@ -1,0 +1,274 @@
+# -*- coding: utf-8 -*-
+"""Chrome DevTools Protocol 客户端 —— 只用标准库。
+
+**为什么要自己写**：pm-radar 的硬约束是零第三方依赖，而 CDP 的命令通道走
+WebSocket，`websocket-client` / `playwright` 一个都不能装。好在客户端侧要用到的
+WebSocket 子集很小：一次 HTTP Upgrade 握手 + 掩码文本帧 + 解帧，一百来行就够。
+（DevTools 的 HTTP 端点只能开关标签页，拿不到渲染后的 DOM，所以绕不开 WebSocket。）
+
+**为什么需要浏览器**：有三个信源静态层根本不可达 ——
+虎嗅 /article/ 对 urllib 返回阿里云 WAF 的 JS 挑战页、知乎要执行脚本才出正文。
+这不是「绕过防护」：WAF 的 JS 挑战本来就是给真实浏览器过的，我们让真实浏览器
+去执行它，正是它设计上期望的路径；我们不解密、不伪造、不猜它的指纹算法。
+
+浏览器由 `PMRadar-Chrome` 计划任务常驻：登录 +3 分钟拉起、30 分钟自愈，
+用独立的配置目录，不碰用户日常在用的浏览器。
+端口是 **9333 而不是 9222** —— 本机 Tabbit Browser 占着 9222，而且占的不是
+DevTools，探 /json/version 会回 404，非常像「CDP 坏了」，很容易就此误判放弃。
+
+    python scripts/cdp.py --health
+    python scripts/cdp.py --fetch https://www.huxiu.com/article/
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import socket
+import struct
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import _bootstrap  # noqa: F401
+
+ENDPOINT = os.environ.get("PMRADAR_CDP", "http://127.0.0.1:9333")
+CHROME_TASK = "PMRadar-Chrome"
+
+UA_HINT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+           "(KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36")
+
+
+# ---------------------------------------------------------------------------
+# 最小 WebSocket 客户端
+# ---------------------------------------------------------------------------
+
+class WS:
+    """够用就好：只做客户端、只发文本帧、只读单一连接。"""
+
+    def __init__(self, url: str, *, timeout: float = 30.0):
+        u = urllib.parse.urlparse(url)
+        self.sock = socket.create_connection(
+            (u.hostname, u.port or 80), timeout=timeout)
+        self.sock.settimeout(timeout)
+        key = base64.b64encode(os.urandom(16)).decode()
+        path = u.path + (("?" + u.query) if u.query else "")
+        req = (f"GET {path} HTTP/1.1\r\n"
+               f"Host: {u.hostname}:{u.port}\r\n"
+               "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+               f"Sec-WebSocket-Key: {key}\r\n"
+               "Sec-WebSocket-Version: 13\r\n\r\n")
+        self.sock.sendall(req.encode())
+        self._buf = b""
+        while b"\r\n\r\n" not in self._buf:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise ConnectionError("握手时连接被关闭")
+            self._buf += chunk
+        head, _, rest = self._buf.partition(b"\r\n\r\n")
+        if b" 101 " not in head.split(b"\r\n")[0]:
+            raise ConnectionError(f"握手失败: {head.splitlines()[0]!r}")
+        self._buf = rest
+
+    def _recv_exact(self, n: int) -> bytes:
+        while len(self._buf) < n:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise ConnectionError("读取时连接被关闭")
+            self._buf += chunk
+        out, self._buf = self._buf[:n], self._buf[n:]
+        return out
+
+    def send(self, text: str) -> None:
+        payload = text.encode()
+        n = len(payload)
+        # 客户端发的帧必须掩码，这是协议硬性要求，不掩码 Chrome 直接断开
+        header = bytearray([0x81])
+        if n < 126:
+            header.append(0x80 | n)
+        elif n < (1 << 16):
+            header.append(0x80 | 126)
+            header += struct.pack(">H", n)
+        else:
+            header.append(0x80 | 127)
+            header += struct.pack(">Q", n)
+        mask = os.urandom(4)
+        header += mask
+        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        self.sock.sendall(bytes(header) + masked)
+
+    def recv(self) -> str:
+        """收一条完整消息（会自动拼接分片帧）。"""
+        chunks: list[bytes] = []
+        while True:
+            b0, b1 = self._recv_exact(2)
+            fin, opcode = b0 & 0x80, b0 & 0x0F
+            ln = b1 & 0x7F
+            if ln == 126:
+                ln = struct.unpack(">H", self._recv_exact(2))[0]
+            elif ln == 127:
+                ln = struct.unpack(">Q", self._recv_exact(8))[0]
+            data = self._recv_exact(ln) if ln else b""
+            if opcode == 0x8:                       # close
+                raise ConnectionError("对端关闭了连接")
+            if opcode == 0x9:                       # ping → pong
+                continue
+            if opcode in (0x0, 0x1, 0x2):
+                chunks.append(data)
+                if fin:
+                    return b"".join(chunks).decode("utf-8", "replace")
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+# ---------------------------------------------------------------------------
+# CDP 会话
+# ---------------------------------------------------------------------------
+
+def _http(path: str, *, method: str = "GET", timeout: int = 10):
+    req = urllib.request.Request(ENDPOINT + path, method=method)
+    # 必须绕开系统代理：本机 127.0.0.1 走代理会被拒，报错长得像「CDP 没开」
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=timeout) as f:
+        raw = f.read().decode("utf-8", "ignore")
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return raw
+
+
+def health() -> tuple[bool, str]:
+    try:
+        v = _http("/json/version", timeout=6)
+    except (urllib.error.URLError, OSError, TimeoutError) as e:
+        return False, f"连不上 {ENDPOINT}（{e.__class__.__name__}）"
+    if not isinstance(v, dict) or "Browser" not in v:
+        # 9222 上的 Tabbit 就是这个表现：端口通、但不是 DevTools
+        return False, f"{ENDPOINT} 有东西在听，但不是 DevTools（回的是 {str(v)[:60]}）"
+    return True, v["Browser"]
+
+
+def wake(*, wait_sec: int = 25) -> bool:
+    """浏览器掉了就地拉起。用 schtasks，**不能用 Start-Process**——
+    后者起来的是当前会话的子进程，会话一结束就跟着死（这个坑踩过两次）。"""
+    try:
+        subprocess.run(["schtasks", "/Run", "/TN", CHROME_TASK],
+                       capture_output=True, timeout=20,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    for _ in range(wait_sec):
+        time.sleep(1)
+        if health()[0]:
+            return True
+    return False
+
+
+class Tab:
+    """一个临时标签页。用完即关，免得攒一堆看不见的窗口。"""
+
+    def __init__(self, *, timeout: float = 30.0):
+        t = _http("/json/new?about:blank", method="PUT")
+        if not isinstance(t, dict) or not t.get("webSocketDebuggerUrl"):
+            raise ConnectionError(f"开标签页失败: {str(t)[:120]}")
+        self.id = t["id"]
+        self.ws = WS(t["webSocketDebuggerUrl"], timeout=timeout)
+        self._seq = 0
+
+    def call(self, method: str, params: dict | None = None,
+             *, wait: bool = True):
+        self._seq += 1
+        mid = self._seq
+        self.ws.send(json.dumps({"id": mid, "method": method,
+                                 "params": params or {}}))
+        if not wait:
+            return None
+        # 事件和响应共用一条通道，得按 id 认领自己的那条
+        while True:
+            msg = json.loads(self.ws.recv())
+            if msg.get("id") == mid:
+                if "error" in msg:
+                    raise RuntimeError(f"{method}: {msg['error']}")
+                return msg.get("result")
+
+    def evaluate(self, expr: str):
+        r = self.call("Runtime.evaluate",
+                      {"expression": expr, "returnByValue": True,
+                       "awaitPromise": True})
+        return ((r or {}).get("result") or {}).get("value")
+
+    def close(self) -> None:
+        self.ws.close()
+        try:
+            _http(f"/json/close/{self.id}")
+        except (urllib.error.URLError, OSError):
+            pass
+
+
+def fetch(url: str, *, timeout: int = 35, settle: float = 2.5,
+          autostart: bool = True) -> tuple[str, str]:
+    """(渲染后的 HTML, 状态)。状态原样透出，便于区分「取到了」和「浏览器没开」。
+
+    等的是 readyState==complete 再加一段静置：WAF 的 JS 挑战会在 load 之后
+    再跳一次，太早取 DOM 拿到的是挑战页本身而不是文章 —— 那个页面 200、有内容，
+    看起来跟抓成功一模一样，是最容易误判的一种失败。
+    """
+    ok, msg = health()
+    if not ok and autostart:
+        ok = wake()
+        msg = health()[1]
+    if not ok:
+        return "", f"browser_not_ready: {msg}"
+    tab = None
+    try:
+        tab = Tab(timeout=timeout)
+        tab.call("Page.enable")
+        tab.call("Page.navigate", {"url": url})
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if tab.evaluate("document.readyState") == "complete":
+                break
+            time.sleep(0.4)
+        else:
+            return "", "timeout"
+        time.sleep(settle)
+        html = tab.evaluate("document.documentElement.outerHTML") or ""
+        return html, "ok" if html else "empty"
+    except (ConnectionError, RuntimeError, OSError, TimeoutError) as e:
+        return "", f"cdp_error: {e.__class__.__name__}: {e}"
+    finally:
+        if tab is not None:
+            tab.close()
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="CDP 取页（零依赖）")
+    ap.add_argument("--health", action="store_true")
+    ap.add_argument("--fetch")
+    ap.add_argument("--timeout", type=int, default=35)
+    a = ap.parse_args()
+    if a.fetch:
+        html, st = fetch(a.fetch, timeout=a.timeout)
+        print(f"状态 {st} · {len(html)} 字符")
+        if html:
+            import re
+            t = re.search(r"<title[^>]*>(.*?)</title>", html, re.S | re.I)
+            print("标题:", (t.group(1).strip()[:80] if t else "—"))
+        return 0 if st == "ok" else 1
+    ok, msg = health()
+    print(("✅ " if ok else "❌ ") + f"{ENDPOINT} · {msg}")
+    if not ok:
+        print(f"拉起：schtasks /Run /TN {CHROME_TASK}")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
