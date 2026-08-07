@@ -228,6 +228,12 @@ def sync(conn, *, days: int = 2, accounts=ACCOUNTS, verbose: bool = False) -> di
         conn.commit()
         return dict(ok=False, msg=msg, found=0, inserted=0, bodies=0)
 
+    # 服务已好就把旧的告警销掉。权限清单留着过期条目比没有还糟——
+    # 它会让人以为还有事没办，下次真出问题时反而不看了。
+    db.clear_permission_issue(conn, "wechat_api")
+    # 老的 CDP 方案已被本模块取代（那条写的是"订阅列表未接入"）
+    db.clear_permission_issue(conn, "wechat_cdp")
+
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
     found = inserted = bodies = 0
     for acct in accounts:
@@ -238,6 +244,8 @@ def sync(conn, *, days: int = 2, accounts=ACCOUNTS, verbose: bool = False) -> di
             continue
         fid, nick = got
         lst, err = articles(fid, count=20)
+        if not err:
+            db.clear_permission_issue(conn, "wechat_freq")
         if err:
             if is_freq_limited(err):
                 # 撞限频就整轮收工，不是跳过这个号继续打下一个——
@@ -279,6 +287,8 @@ def sync(conn, *, days: int = 2, accounts=ACCOUNTS, verbose: bool = False) -> di
                 # 前者负责"发现"（searchbiz/appmsg），后者负责"过验证拿正文"。
                 body, t2, st = full_text_via_reader(link)
                 title = title or t2
+                if body:
+                    db.clear_permission_issue(conn, "wechat_reader")
                 if not body and st in ("captcha_required", "browser_not_ready",
                                        "not_installed"):
                     db.record_permission_issue(

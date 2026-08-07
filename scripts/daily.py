@@ -160,6 +160,12 @@ def _run_stage(conn, st: str, date: str, verbose: bool) -> int:
         if not s["ok"]:
             print(f"     ⚠️ 公众号直连不可用：{s['msg']}（已记入权限清单）")
             return 0
+        if s.get("freq"):
+            # 被限频要说出来。不说的话这行就是「窗口内 0 篇」，
+            # 看起来像"今天这几个号没发文章"，而实际是根本没问到。
+            print(f"     ⚠️ 公众号被微信限频，本轮退避（已记入权限清单）"
+                  f"；此前取到 {s['found']} 篇")
+            return 0
         print(f"     公众号 窗口内 {s['found']} 篇 · 新入库 {s['inserted']}"
               f" · 补正文 {s['bodies']}")
         return s["inserted"] + s["bodies"]
