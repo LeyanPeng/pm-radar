@@ -295,12 +295,97 @@ def fetch(url: str, *, timeout: int = 35, settle: float = 2.5,
             tab.close()
 
 
+def show(url: str, *, off: bool = False) -> int:
+    """把常驻浏览器窗口挪回屏幕内并打开 `url`，供人工登录用。
+
+    这个 Chrome 平时被有意挪到屏幕外（`--window-position=-32000,-32000`），
+    免得每天自动干活时弹到用户面前。但它用的是**独立的配置目录**，cookie 跟
+    日常浏览器完全隔离 —— 需要登录某个站点时，必须在**这个**实例里登录，
+    在别的浏览器里登录它看不到。所以得有个把它请回台前的开关。
+
+    登录完记得 `--hide` 送回屏幕外，否则它会一直杵在那儿。
+    """
+    ok, msg = health()
+    if not ok and not wake():
+        print(f"❌ 浏览器没起来：{msg}")
+        return 1
+    b = _Browser()
+    try:
+        # 先要有一个页面 target —— Browser.getWindowForTarget 必须指到具体页面，
+        # 不给 targetId 时它去问「当前 target」，而浏览器级连接自己不是页面，
+        # 于是报 No web contents in the target。
+        pages = [t for t in (b.call("Target.getTargets").get("targetInfos") or [])
+                 if t.get("type") == "page"]
+        tid = (pages[0]["targetId"] if pages else
+               b.call("Target.createTarget",
+                      {"url": url, "background": False}).get("targetId"))
+        wid = b.call("Browser.getWindowForTarget", {"targetId": tid}).get("windowId")
+        bounds = ({"left": -32000, "top": -32000, "width": 1280, "height": 900}
+                  if off else
+                  {"left": 80, "top": 60, "width": 1280, "height": 900,
+                   "windowState": "normal"})
+        b.call("Browser.setWindowBounds", {"windowId": wid, "bounds": bounds})
+        if off:
+            print("✅ 已送回屏幕外，不会再挡你")
+            return 0
+        if pages:      # 复用已有页面时才需要单独开标签页（这里故意抢焦点）
+            b.call("Target.createTarget", {"url": url, "background": False})
+        b.call("Target.activateTarget", {"targetId": tid})
+        print(f"✅ 窗口已移到屏幕内，并打开：{url}")
+        print("   在这个窗口里完成登录，然后回来跑：")
+        print("   python scripts/cdp.py --hide")
+        return 0
+    finally:
+        b.close()
+
+
+def cookies_for(url: str, *, timeout: int = 40) -> list[str]:
+    """这个站在常驻浏览器里都有哪些 cookie 名 —— 用来判断到底登没登上。"""
+    ok, _ = health()
+    if not ok and not wake():
+        return []
+    tab = None
+    try:
+        tab = Tab(timeout=timeout)
+        tab.call("Page.enable")
+        tab.call("Page.navigate", {"url": url})
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if tab.evaluate("document.readyState") == "complete":
+                break
+            time.sleep(0.4)
+        time.sleep(1.5)
+        raw = tab.evaluate(
+            "document.cookie.split(';').map(s=>s.trim().split('=')[0])"
+            ".filter(Boolean).join(',')") or ""
+        return [x for x in raw.split(",") if x]
+    except (ConnectionError, RuntimeError, OSError):
+        return []
+    finally:
+        if tab is not None:
+            tab.close()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="CDP 取页（零依赖）")
     ap.add_argument("--health", action="store_true")
     ap.add_argument("--fetch")
+    ap.add_argument("--show", metavar="URL",
+                    help="把常驻浏览器移到屏幕内并打开 URL（人工登录用）")
+    ap.add_argument("--hide", action="store_true",
+                    help="登录完把窗口送回屏幕外")
+    ap.add_argument("--cookies", metavar="URL",
+                    help="看这个站在常驻浏览器里有哪些 cookie（判断登录态）")
     ap.add_argument("--timeout", type=int, default=35)
     a = ap.parse_args()
+    if a.hide:
+        return show("about:blank", off=True)
+    if a.show:
+        return show(a.show)
+    if a.cookies:
+        names = cookies_for(a.cookies)
+        print(f"{a.cookies} 的 cookie：{', '.join(names) if names else '(空)'}")
+        return 0 if names else 1
     if a.fetch:
         html, st = fetch(a.fetch, timeout=a.timeout)
         print(f"状态 {st} · {len(html)} 字符")
