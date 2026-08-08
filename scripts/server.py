@@ -13,7 +13,7 @@ Routes
   /fav             favourites
   /weights         what the model has learned + one-click rollback
   /go/{id}         record click -> 302 to the original article
-  /api/impression|fav|dismiss|dwell   POST beacons
+  /api/impression|fav|dismiss|dwell|expand   POST beacons
 
 Bound to 127.0.0.1 only. No auth, because it is not reachable off this machine.
 """
@@ -34,6 +34,7 @@ import db
 import render
 from config import settings
 from render import esc, page, to_bj
+from render import _anchor as anchor
 from render import pool_body as render_pool
 
 DIMS_ZH = {
@@ -116,8 +117,12 @@ class Handler(BaseHTTPRequestHandler):
         conn = self._conn()
         try:
             kind = self.path.rsplit("/", 1)[-1]
+            # `expand` = 在简报里点开了「精华摘抄」。它比 impression 强得多
+            # （划过屏幕不代表看了），比 click 弱一点（click 是真去读原文了），
+            # learn.py 里按 label_expand 折算。
             mapping = {"impression": "impression", "fav": "favorite",
-                       "dismiss": "dismiss", "dwell": "dwell"}
+                       "dismiss": "dismiss", "dwell": "dwell",
+                       "expand": "expand"}
             if kind not in mapping:
                 return self._json({"ok": False}, 404)
 
@@ -202,11 +207,13 @@ class Handler(BaseHTTPRequestHandler):
                 (like, like, like)).fetchall()
 
         items = "".join(
-            f'<li data-aid="{r["id"]}"><a href="/go/{r["id"]}" target="_blank" '
+            f'<li class="plain" data-aid="{r["id"]}"><div>'
+            f'<a class="ntitle" href="/go/{r["id"]}" target="_blank" '
             f'rel="noopener">{esc(r["title"])}</a>'
-            f'<span class="src">{esc(r["source"])} · {esc(to_bj(r["published_at"]))}'
-            f'</span></li>' for r in rows)
-        body = (f'<h2 class="sec">搜索「{esc(q)}」· {len(rows)} 条</h2>'
+            f'<div class="nmeta"><span>{esc(r["source"])}</span>'
+            f'<span>{esc(to_bj(r["published_at"]))}</span></div></div></li>'
+            for r in rows)
+        body = (f'<h2 class="sec">搜索「{esc(q)}」<span class="n">{len(rows)} 条</span></h2>'
                 f'<ol class="news">{items}</ol>'
                 if rows else f'<p class="empty">没有匹配「{esc(q)}」的文章</p>')
         self._send(page(conn, title=f"搜索 {q}", body=body, date=today_bj()))
@@ -226,10 +233,13 @@ class Handler(BaseHTTPRequestHandler):
                  FROM events e JOIN articles a ON a.id=e.article_id
                 WHERE e.type='favorite' ORDER BY e.ts DESC""").fetchall()
         items = "".join(
-            f'<li data-aid="{r["id"]}"><a href="/go/{r["id"]}" target="_blank" '
+            f'<li class="plain" data-aid="{r["id"]}"><div>'
+            f'<a class="ntitle" href="/go/{r["id"]}" target="_blank" '
             f'rel="noopener">{esc(r["title"])}</a>'
-            f'<span class="src">{esc(r["source"])}</span></li>' for r in rows)
-        body = (f'<h2 class="sec">收藏夹 · {len(rows)} 篇</h2>'
+            f'<div class="nmeta"><span>{esc(r["source"])}</span>'
+            f'<span>{esc(to_bj(r["published_at"]))}</span></div></div></li>'
+            for r in rows)
+        body = (f'<h2 class="sec">收藏夹<span class="n">{len(rows)} 篇</span></h2>'
                 f'<ol class="news">{items}</ol>' if rows
                 else '<p class="empty">还没有收藏。收藏会让同类内容的权重上升。</p>')
         self._send(page(conn, title="收藏夹", body=body, date=today_bj(),
@@ -239,26 +249,42 @@ class Handler(BaseHTTPRequestHandler):
         rows = conn.execute(
             """SELECT date, COUNT(*) n FROM digests GROUP BY date
                 ORDER BY date DESC LIMIT 90""").fetchall()
-        items = "".join(f'<li><a href="/d/{r["date"]}">{r["date"]}</a>'
-                        f'<span class="src">{r["n"]} 条</span></li>' for r in rows)
-        body = (f'<h2 class="sec">历史简报</h2><ol class="news">{items}</ol>'
+        items = "".join(f'<li class="plain"><div>'
+                        f'<a class="ntitle" href="/d/{r["date"]}">{r["date"]}</a>'
+                        f'<div class="nmeta"><span>{r["n"]} 条</span></div></div></li>'
+                        for r in rows)
+        body = (f'<h2 class="sec">历史简报<span class="n">{len(rows)} 天</span></h2>'
+                f'<ol class="news nonum">{items}</ol>'
                 if rows else '<p class="empty">还没有历史简报</p>')
         self._send(page(conn, title="历史", body=body, date=today_bj(),
                         active="archive"))
 
     def _weights(self, conn):
         cfg = settings()
-        out = ['<h2 class="sec">推荐权重 · 它从你的点击里学到了什么</h2>']
+        L = cfg["learning"]
+        out = [f'<h2 class="sec" {anchor("w-ev", "行为统计", 1, "")}>'
+               f'推荐权重 · 它从你的行为里学到了什么</h2>']
 
         ev = conn.execute(
             "SELECT type, COUNT(*) c FROM events GROUP BY type").fetchall()
         counts = {r["type"]: r["c"] for r in ev}
+        ZH = {"impression": "曝光（划过）", "click": "点开原文", "favorite": "收藏",
+              "dismiss": "标记没用", "dwell": "停留", "expand": "展开摘抄"}
         out.append('<table class="w"><tr><th>行为</th><th>次数</th></tr>' + "".join(
-            f'<tr><td>{esc(k)}</td><td>{v}</td></tr>' for k, v in counts.items())
-            + "</table>")
-        if counts.get("click", 0) + counts.get("favorite", 0) < 20:
-            out.append('<p class="empty">点击与收藏还不足 20 次，'
-                       '当前用的是基线权重。约两周后个人化效果会明显。</p>')
+            f'<tr><td>{esc(ZH.get(k, k))}</td><td>{v}</td></tr>'
+            for k, v in counts.items()) + "</table>")
+        signal = (counts.get("click", 0) + counts.get("favorite", 0)
+                  + counts.get("expand", 0))
+        if signal < L["min_events_to_update"]:
+            out.append(
+                f'<p class="note">点开原文 / 收藏 / 展开摘抄合计 <b>{signal}</b> 次，'
+                f'未达 {L["min_events_to_update"]} 次门槛 —— 当前用的是<b>基线权重</b>，'
+                f'维度权重一次都还没动过。<br>'
+                f'达标之后也不是天天重拟：每 {L["weight_update_interval_days"]} 天'
+                f'才重拟一次，取最近 {L["lookback_days"]} 天的行为。'
+                f'刻意拉长是为了不被「某几天没读完」这种偶然带偏。'
+                f'<br>要快点见效，去<a href="/pool">候选池</a>批量点，'
+                f'那里一天有几百条可反馈。</p>')
 
         for lane in ("main", "news", "evergreen"):
             row = conn.execute(
@@ -266,9 +292,11 @@ class Handler(BaseHTTPRequestHandler):
                 " ORDER BY version DESC LIMIT 1", (lane,)).fetchone()
             w = json.loads(row["json"]) if row else cfg["weights_base"][lane]
             base = cfg["weights_base"][lane]
-            out.append(f'<div class="tierhead"><b>{LANE_ZH[lane]} lane</b>'
-                       f'<span>{"已学习 v" + str(row["version"]) if row else "基线权重"}'
-                       f'</span></div><table class="w">')
+            out.append(f'<h2 class="sec" {anchor("w-" + lane, LANE_ZH[lane] + " lane", 1, "")}'
+                       f' style="margin-top:38px">{LANE_ZH[lane]} lane'
+                       f'<span class="n">'
+                       f'{"已学习 v" + str(row["version"]) if row else "基线权重"}'
+                       f'</span></h2><table class="w">')
             for d, v in sorted(w.items(), key=lambda x: -x[1]):
                 delta = v - base.get(d, 0)
                 arrow = (f'<span style="color:var(--ok)">▲{delta:+.3f}</span>'
@@ -287,8 +315,10 @@ class Handler(BaseHTTPRequestHandler):
             """SELECT kind,key,alpha,beta,(alpha/(alpha+beta)) m FROM affinity
                 ORDER BY m DESC""").fetchall()
         if aff:
-            out.append('<div class="tierhead"><b>信源 / 标签亲和度</b>'
-                       '<span>由点击与收藏推断</span></div><table class="w">')
+            out.append(f'<h2 class="sec" {anchor("w-aff", "信源 / 标签亲和度", 1, len(aff))}'
+                       f' style="margin-top:38px">信源 / 标签亲和度'
+                       f'<span class="n">由点击、收藏与展开摘抄推断</span></h2>'
+                       f'<table class="w">')
             for r in list(aff)[:10] + list(aff)[-5:]:
                 out.append(f'<tr><td>{esc(r["kind"])}·{esc(r["key"])}</td>'
                            f'<td>{2*r["m"]-1:+.2f}</td></tr>')
@@ -298,8 +328,9 @@ class Handler(BaseHTTPRequestHandler):
             "SELECT version, ts, lane, note FROM weights ORDER BY version DESC "
             "LIMIT 20").fetchall()
         if hist:
-            out.append('<div class="tierhead"><b>变更历史</b><span>可回滚</span></div>'
-                       '<table class="w">')
+            out.append(f'<h2 class="sec" {anchor("w-hist", "变更历史", 1, len(hist))}'
+                       f' style="margin-top:38px">变更历史'
+                       f'<span class="n">可回滚</span></h2><table class="w">')
             for r in hist:
                 out.append(
                     f'<tr><td>v{r["version"]} · {LANE_ZH.get(r["lane"], r["lane"])}'

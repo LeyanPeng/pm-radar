@@ -173,15 +173,15 @@ collect → wechat → bodies → quality → ads → paywall → dedupe
 | 文件 | 行数 | 作用 |
 |---|---|---|
 | `score.py` | 819 | 九维打分 + 配额分配 + 直通位 + 探索位。**全项目最该先读的文件** |
-| `learn.py` | 439 | 从点击/收藏学权重（Beta-Bernoulli + 逻辑回归），带护栏和回滚 |
+| `learn.py` | 604 | 从行为学权重（Beta-Bernoulli + 逻辑回归），带护栏和回滚。**改它之前先读顶部关于「曝光≠不喜欢」的那段** |
 | `daily.py` | 242 | 流水线编排、断点续跑、`--restage` |
 
 **输出层**
 
 | 文件 | 行数 | 作用 |
 |---|---|---|
-| `render.py` | 515 | 生成 HTML / Markdown |
-| `server.py` | 313 | 本地网页版 + 反馈 API + 权重面板 |
+| `render.py` | 883 | 生成 HTML / Markdown。零依赖、零 CDN、零构建：页面断网也能从磁盘打开。**改版式前先读文件顶部的 Layout contract** |
+| `server.py` | 384 | 本地网页版 + 反馈 API + 权重面板 |
 | `notion_sync.py` | 153 | 生成 Notion payload（本身不联网、不存 token） |
 
 **验收（判卷文件，见 AGENTS.md）**
@@ -342,6 +342,43 @@ DeepSeek、Qwen(DashScope 兼容)、Moonshot、智谱、Ollama、LM Studio、vLL
 3. **摘抄按锚点从库里抽子串，不要手敲。** 全角引号和非断行连字符几乎必然对不上
 4. **自动跑时不许弹窗。** 不用 `server.py --open`、子进程带 `no_window()`、
    浏览器标签页用 `Target.createTarget(background=true)`
+
+## 7.6 阅读界面与偏好学习（2026-08-08 改版）
+
+**版式契约**（细节在 `scripts/render.py` 顶部）：左栏是品牌标志 + 页面导航 +
+本页目录，右栏是内容，**主栏不放任何吸顶元素**。目录由服务端生成 ——
+`_anchor(id, 标签, 层级, 计数)` 写下四个属性，`_toc()` 用一条严格正则扫出来。
+新增板块必须用 `_anchor()` 出标题，手写 `<h2>` 不会进目录（这是有意的）。
+
+排版是 Windows 自带字体的编辑部路子：标题 Sitka Heading + Noto Serif SC，
+正文 Segoe UI Variable + Noto Sans SC，数字用 `--fn` 走等宽衬线。
+不引外部字体不是省事，是硬约束：导出的 HTML 断网也要能看。
+
+**两个和内容有关的取舍**：
+
+- 长文默认只给标题 + 概括，摘抄折在 `<details>` 里。首屏因此能多放约 40% 的判断依据
+  （全展开时页面高 ~29000px，收起后 ~17500px）。
+- 入场动画**只动 transform，绝不从 `opacity:0` 起步**。带 `both` 填充的
+  `opacity:0` 一旦因为任何原因没推进（页面未合成、动画被暂停），整篇简报就永久
+  白屏 —— 本地无头环境实测复现过。位移卡住最多低 8px，看不出来。
+
+**偏好学习的四种信号**：`click` / `favorite` / `dismiss` / `expand`（展开摘抄）。
+`expand` 是 08-08 新增的，介于「划过」和「点开原文」之间，标定 0.4。
+
+**曝光不等于不喜欢** —— 这是这一版最要紧的一处修正。两个学习器都把「展示了没动作」
+当负类，而一屏 60 条时这条假设是错的：08-08 当天 297 次曝光 0 次点击，
+`aihot_selected` 于是被压到后验 **0.023**，展示得最多的信源成了模型最不喜欢的。
+`seed_from_digests` 早有这道闸，线上两条路径却没有。现在三者统一：
+
+| 闸 | 做法 |
+|---|---|
+| 可读日 | 只有当天有过点击/收藏/展开/标记没用的日期，其曝光才算负证据 |
+| 折算 | 算得上的也只按 `impression_negative_weight`（0.25）计 |
+| 周期 | 维度权重每 `weight_update_interval_days`（7）天才重拟，不是每天 |
+
+修完重跑一次 `learn.py --run`（`update_affinity` 是全量重算，会自己把旧账算对）：
+忽略了 240 条伪负证据，`aihot_selected` 0.023 → 0.333，24 个信源的后验中位数
+回到中性的 0.500。
 
 ## 8. 接手后建议先做的三件事
 

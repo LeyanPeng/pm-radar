@@ -2,13 +2,24 @@
 """HTML / Markdown rendering. Shared by server.py (live) and daily export.
 
 No template engine, no CDN, no build step — the page must open from disk with
-the network off.
+the network off. That constraint drives the type choices too: the display face
+is Sitka (ships with Windows) over Noto Serif SC (installed locally), so the
+editorial look survives being opened as a file:// URL on a plane.
+
+Layout contract
+  左栏 rail   品牌标志 + 页面导航 + 本页目录（板块跳转）+ 搜索
+  右栏 read   内容。**主栏不放任何吸顶元素** —— 阅读区不许被 UI 遮挡。
+
+目录是服务端生成的：`digest_body` 在每个板块标题上写下
+`id / data-nav / data-navlv / data-navn` 四个属性，`_toc()` 扫出来建目录。
+不用 JS 现扫 DOM，导出的静态 HTML 才能在没有脚本时也带目录。
 """
 from __future__ import annotations
 
 import html
 import json
 import os
+import re
 from datetime import datetime, timedelta, timezone
 
 import _bootstrap  # noqa: F401
@@ -37,6 +48,8 @@ BUCKET_SECTIONS = [
 BUCKET_EMPTY = {"d1": "今日无新增", "d3": "近三日无新增",
                 "d7": "本周其余时间无新增", "evergreen": "本次没有长青回捞"}
 
+WEEKDAY = "一二三四五六日"
+
 
 def bucket_of(published_at: str | None, weight_lane: str | None) -> str | None:
     """Which time section an item belongs to. Mirrors score.time_bucket, but
@@ -56,7 +69,10 @@ def bucket_of(published_at: str | None, weight_lane: str | None) -> str | None:
 
 
 def esc(s) -> str:
-    return html.escape(str(s or ""), quote=True)
+    # `str(s or "")` looked equivalent and was not: it silently turned the
+    # integer 0 into an empty string, so an empty 时间板块 rendered its count
+    # as blank instead of「0 篇」—— the one case where the number matters most.
+    return html.escape("" if s is None else str(s), quote=True)
 
 
 def to_bj(iso: str | None) -> str:
@@ -81,104 +97,292 @@ def to_bj(iso: str | None) -> str:
     return f"{bj:%Y-%m-%d}"
 
 
+# 品牌标志：一圈雷达扫描。手绘 SVG，不引外部资源，深浅色跟着 currentColor 走。
+# 原点在左下，三道同心弧 + 一条扫描线 + 一个回波点（用强调色）。
+BRAND_SVG = """<svg class="mk" viewBox="0 0 22 22" aria-hidden="true">
+<g fill="none" stroke="currentColor" stroke-linecap="round">
+<path d="M8 18.5A4.5 4.5 0 0 0 3.5 14" stroke-width="1.3" opacity=".95"/>
+<path d="M12.5 18.5A9 9 0 0 0 3.5 9.5" stroke-width="1.15" opacity=".62"/>
+<path d="M17 18.5A13.5 13.5 0 0 0 3.5 5" stroke-width="1" opacity=".34"/>
+<path d="M3.5 18.5 11.8 7.9" stroke-width="1.15" opacity=".8"/>
+</g><circle cx="11.3" cy="14" r="1.75" fill="var(--acc)"/></svg>"""
+
+
 CSS = """
-:root{--bg:#fbfaf8;--fg:#1c1b19;--mut:#6b6862;--line:#e6e2db;--card:#fff;
---acc:#b5501f;--acc2:#1f5f6b;--ok:#2f6b3f;--warn:#8a5a00;--chip:#f0ece5;}
-@media(prefers-color-scheme:dark){:root{--bg:#16151a;--fg:#eceae6;--mut:#9b968e;
---line:#2c2a31;--card:#1e1d23;--acc:#e8834f;--acc2:#6fc0cf;--ok:#7fc08f;
---warn:#d9a441;--chip:#2a2830;}}
+:root{
+--paper:#faf8f4;--paper2:#f3efe8;--sunk:#efeae0;
+/* --ink3 是 12px 元信息与折叠按钮的颜色，所以它不能只是「好看的浅灰」：
+   量过对比度才定的。#8b857a 在这张纸上只有 3.45:1，12px 正文达不到 AA。 */
+--ink:#1a1917;--ink2:#57524a;--ink3:#6f6a61;
+--rule:#e5e0d6;--rule2:#d2cbbd;
+--acc:#b0431a;--accw:rgba(176,67,26,.10);
+--teal:#1c5b67;--ok:#2f6b3f;--warn:#8a5a00;
+--grain:.05;--shadow:rgba(60,48,32,.07);
+--fd:"Sitka Heading","Noto Serif SC",Georgia,"Songti SC",serif;
+--fb:"Segoe UI Variable Text","Segoe UI","Noto Sans SC","Microsoft YaHei UI",sans-serif;
+--fn:"Sitka Small",Georgia,serif;
+--rail:238px;--read:720px;
+}
+@media(prefers-color-scheme:dark){:root{
+--paper:#131211;--paper2:#191816;--sunk:#201e1b;
+--ink:#ece7dd;--ink2:#a8a196;--ink3:#8a8377;
+--rule:#2a2825;--rule2:#3c3833;
+--acc:#e07d4d;--accw:rgba(224,125,77,.14);
+--teal:#6fbecd;--ok:#7fc08f;--warn:#d9a441;
+--grain:.11;--shadow:rgba(0,0,0,.4);
+}}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);
-font:16px/1.68 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
-a{color:inherit}
-.wrap{max-width:900px;margin:0 auto;padding:20px 18px 80px}
-header.top{position:sticky;top:0;z-index:20;background:var(--bg);
-border-bottom:1px solid var(--line);padding:12px 0;margin-bottom:18px}
-.brand{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
-.brand h1{font-size:19px;margin:0;letter-spacing:.02em}
-.brand .date{color:var(--mut);font-size:13px}
-nav.tabs{display:flex;gap:14px;margin-top:8px;font-size:13px;flex-wrap:wrap}
-nav.tabs a{color:var(--mut);text-decoration:none;padding-bottom:3px}
-nav.tabs a.on{color:var(--acc);border-bottom:2px solid var(--acc)}
-form.search{margin-top:10px;display:flex;gap:8px}
-form.search input{flex:1;padding:8px 11px;border:1px solid var(--line);
-border-radius:7px;background:var(--card);color:var(--fg);font-size:14px}
-form.search button{padding:8px 15px;border:1px solid var(--line);border-radius:7px;
-background:var(--card);color:var(--fg);cursor:pointer;font-size:14px}
-.perm{border:1px solid var(--warn);background:color-mix(in srgb,var(--warn) 9%,transparent);
-border-radius:9px;padding:11px 14px;margin-bottom:18px;font-size:13.5px}
-.perm h3{margin:0 0 6px;font-size:14px;color:var(--warn)}
-.perm li{margin:4px 0}
-h2.sec{font-size:15px;margin:30px 0 6px;letter-spacing:.06em;color:var(--acc2);
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--fb);
+font-size:15.5px;line-height:1.72;-webkit-font-smoothing:antialiased;
+font-feature-settings:"tnum" 0;}
+/* 纸纹。一层 fixed 覆盖，pointer-events:none，不参与命中测试。 */
+body::after{content:"";position:fixed;inset:0;pointer-events:none;z-index:99;
+opacity:var(--grain);background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='150' height='150'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3'/%3E%3C/filter%3E%3Crect width='150' height='150' filter='url(%23n)'/%3E%3C/svg%3E")}
+a{color:inherit;text-decoration:none}
+::selection{background:var(--accw)}
+
+/* ── 骨架 ────────────────────────────────────────────────── */
+.shell{display:grid;grid-template-columns:var(--rail) minmax(0,1fr);
+max-width:1180px;margin:0 auto;gap:0}
+.rail{position:sticky;top:0;align-self:start;height:100vh;overflow-y:auto;
+padding:26px 22px 26px 20px;border-right:1px solid var(--rule);
+background:linear-gradient(to right,var(--paper2),var(--paper));
+scrollbar-width:thin}
+.read{padding:30px 34px 90px;max-width:calc(var(--read) + 68px);
+animation:rise .4s ease-out backwards}
+
+/* ── 品牌 ────────────────────────────────────────────────── */
+.brand{display:block;margin-bottom:3px}
+.brand .row{display:flex;align-items:center;gap:8px}
+.mk{width:24px;height:24px;flex:none;color:var(--ink2)}
+.wm{font-family:var(--fd);font-size:14.5px;font-weight:600;letter-spacing:.17em;
 text-transform:uppercase}
-.tierhead{display:flex;align-items:baseline;gap:10px;margin:22px 0 8px;
-padding-bottom:5px;border-bottom:1px solid var(--line)}
-.tierhead b{font-size:15px}
-.tierhead span{font-size:12px;color:var(--mut)}
-article.card{background:var(--card);border:1px solid var(--line);border-radius:11px;
-padding:15px 17px;margin-bottom:13px}
-article.card h3{margin:0 0 3px;font-size:17px;line-height:1.42}
-article.card h3 a{text-decoration:none}
-article.card h3 a:hover{color:var(--acc)}
-.meta{font-size:12.5px;color:var(--mut);display:flex;gap:9px;flex-wrap:wrap;
-align-items:center;margin-bottom:9px}
-.chip{background:var(--chip);border-radius:20px;padding:1px 9px;font-size:11.5px}
-.chip.ai{color:var(--acc2)}.chip.biz{color:var(--warn)}
-.chip.mp{color:#fff;background:var(--acc)}
-.chip.ex{background:transparent;border:1px dashed var(--acc)}
-.verdict{margin:0 0 10px;font-size:14.5px}
-.excerpt{border-left:3px solid var(--line);padding:2px 0 2px 13px;margin:10px 0 0;
-font-size:14px;color:var(--fg)}
-.excerpt li{margin:6px 0}
-.excerpt blockquote{margin:6px 0;padding:0;font-style:normal}
-.acts{display:flex;gap:8px;margin-top:12px;font-size:12.5px}
-.acts button{border:1px solid var(--line);background:transparent;color:var(--mut);
-border-radius:6px;padding:4px 11px;cursor:pointer;font-size:12.5px}
+.tag{font-size:10.5px;letter-spacing:.11em;color:var(--ink3);margin:5px 0 0 32px;
+line-height:1.5}
+.rday{font-family:var(--fn);font-size:12px;color:var(--ink3);margin:14px 0 18px 0;
+padding-top:13px;border-top:1px solid var(--rule);letter-spacing:.04em;
+font-variant-numeric:tabular-nums}
+
+/* ── 导航 ────────────────────────────────────────────────── */
+.pages{display:flex;flex-direction:column;gap:1px}
+.pages a{font-size:13.5px;color:var(--ink2);padding:5px 9px;border-radius:6px;
+display:flex;justify-content:space-between;align-items:center}
+.pages a:hover{background:var(--sunk);color:var(--ink)}
+.pages a.on{background:var(--accw);color:var(--acc);font-weight:600}
+.railh{font-size:10.5px;letter-spacing:.15em;color:var(--ink3);text-transform:uppercase;
+margin:22px 0 8px;padding-top:14px;border-top:1px solid var(--rule)}
+/* 目录。左侧一条细轨，当前板块用强调色的刻度标出 —— 雷达的量程尺。 */
+.toc{display:flex;flex-direction:column;border-left:1px solid var(--rule);
+margin-left:3px}
+.toc a{position:relative;font-size:13px;color:var(--ink2);padding:4px 8px 4px 13px;
+display:flex;gap:8px;align-items:baseline;line-height:1.4}
+.toc a::before{content:"";position:absolute;left:-1px;top:7px;bottom:7px;width:2px;
+background:transparent;border-radius:2px}
+.toc a:hover{color:var(--ink)}
+.toc a.lv2{padding-left:24px;font-size:12.5px;color:var(--ink3)}
+.toc a.lv2::before{left:-1px}
+.toc a.on{color:var(--acc);font-weight:600}
+.toc a.on::before{background:var(--acc)}
+.toc .tn{margin-left:auto;font-family:var(--fn);font-size:11px;color:var(--ink3);
+font-variant-numeric:tabular-nums}
+.toc a.on .tn{color:var(--acc)}
+form.search{margin-top:22px;padding-top:16px;border-top:1px solid var(--rule);
+display:flex;gap:6px}
+form.search input{flex:1;min-width:0;padding:6px 9px;border:1px solid var(--rule2);
+border-radius:6px;background:var(--paper);color:var(--ink);font:inherit;font-size:12.5px}
+form.search input:focus{outline:none;border-color:var(--acc)}
+form.search button{padding:6px 10px;border:1px solid var(--rule2);border-radius:6px;
+background:var(--sunk);color:var(--ink2);cursor:pointer;font:inherit;font-size:12.5px}
+form.search button:hover{border-color:var(--acc);color:var(--acc)}
+
+/* ── 板块标题 ─────────────────────────────────────────────── */
+h2.sec{font-family:var(--fd);font-size:13px;letter-spacing:.19em;color:var(--ink3);
+text-transform:uppercase;margin:0 0 22px;padding-bottom:9px;font-weight:600;
+border-bottom:1.5px solid var(--ink);scroll-margin-top:20px}
+h2.sec .n{font-family:var(--fn);letter-spacing:.02em;color:var(--ink3);
+text-transform:none;margin-left:8px;font-weight:400}
+.bucket{display:flex;align-items:baseline;gap:11px;margin:40px 0 2px;
+padding-bottom:7px;border-bottom:1px solid var(--rule2);scroll-margin-top:20px}
+.bucket b{font-family:var(--fd);font-size:19px;font-weight:600;letter-spacing:.01em}
+.bucket span{font-size:11.5px;color:var(--ink3);letter-spacing:.03em}
+.bucket .n{margin-left:auto;font-family:var(--fn);font-size:12px;color:var(--ink3);
+font-variant-numeric:tabular-nums}
+.tierhead{display:flex;align-items:baseline;gap:9px;margin:26px 0 2px}
+.tierhead b{font-size:11px;letter-spacing:.13em;color:var(--acc);font-weight:600}
+.tierhead span{font-size:11px;color:var(--ink3)}
+
+/* ── 长文条目 ─────────────────────────────────────────────── */
+/* 不用卡片。24 个方框会把版面切碎，读起来比内容本身还吵。
+   靠留白 + 一道发丝线分隔，序号退到左侧沟槽里。 */
+.item{padding:20px 0 18px;border-bottom:1px solid var(--rule);
+animation:rise .42s ease-out backwards;animation-delay:calc(min(var(--i,0),7) * 34ms)}
+.item:last-child{border-bottom:none}
+.ihead{display:flex;gap:14px}
+.rank{font-family:var(--fn);font-size:13px;color:var(--ink3);flex:none;width:22px;
+text-align:right;padding-top:5px;font-variant-numeric:tabular-nums}
+.ibody{min-width:0;flex:1}
+.item h3{font-family:var(--fd);margin:0 0 6px;font-size:20.5px;line-height:1.44;
+font-weight:600;letter-spacing:.005em}
+.item h3 a{background-image:linear-gradient(var(--acc),var(--acc));
+background-size:0 1.5px;background-repeat:no-repeat;background-position:0 100%;
+transition:background-size .22s}
+.item h3 a:hover{color:var(--acc);background-size:100% 1.5px}
+.meta{font-size:12px;color:var(--ink3);display:flex;gap:7px;flex-wrap:wrap;
+align-items:center;margin-bottom:10px}
+.meta .src{color:var(--ink2)}
+.verdict{margin:0;font-size:15px;line-height:1.78;color:var(--ink)}
+.verdict b,.verdict strong{font-weight:600;
+box-shadow:inset 0 -.42em 0 var(--accw)}
+
+/* 标签 */
+.chip{font-size:10.5px;letter-spacing:.05em;padding:1.5px 7px;border-radius:3px;
+background:var(--sunk);color:var(--ink2);white-space:nowrap}
+.chip.ai{color:var(--teal);background:transparent;border:1px solid currentColor;
+padding:.5px 6px}
+.chip.biz{color:var(--warn);background:transparent;border:1px solid currentColor;
+padding:.5px 6px}
+.chip.mp{background:var(--acc);color:#fff;font-weight:600}
+.chip.ex{background:transparent;border:1px dashed var(--rule2);color:var(--ink3)}
+
+/* ── 精华摘抄（默认收起） ──────────────────────────────────── */
+/* 收起是有意的：首页只留标题 + 概括，一屏能装下更多判断依据。
+   展开这个动作本身进 events 表（/api/expand），是最干净的兴趣信号——
+   点开摘抄意味着「这条我要细看」，比划过屏幕的 impression 强得多。 */
+details.ex{margin:12px 0 0}
+details.ex summary{display:inline-flex;align-items:center;gap:7px;cursor:pointer;
+font-size:12px;color:var(--ink3);letter-spacing:.04em;padding:3px 9px 3px 8px;
+border:1px solid var(--rule);border-radius:20px;list-style:none;user-select:none;
+transition:border-color .15s,color .15s}
+details.ex summary::-webkit-details-marker{display:none}
+details.ex summary::before{content:"";width:5px;height:5px;border:solid currentColor;
+border-width:0 1.4px 1.4px 0;transform:rotate(-45deg) translate(-1px,-1px);
+transition:transform .2s}
+details.ex[open] summary::before{transform:rotate(45deg) translate(-1px,-1px)}
+details.ex summary:hover{border-color:var(--acc);color:var(--acc)}
+details.ex[open] summary{color:var(--acc);border-color:var(--accw);background:var(--accw)}
+details.ex .exn{font-family:var(--fn);font-variant-numeric:tabular-nums}
+.quotes{list-style:none;padding:0;margin:13px 0 2px 2px;border-left:2px solid var(--rule2);
+animation:unfold .26s ease-out}
+.quotes li{margin:0;padding:7px 0 7px 15px;font-size:14.5px;line-height:1.76;
+color:var(--ink2)}
+.quotes li::before{content:"「";color:var(--rule2);font-family:var(--fd)}
+.quotes li::after{content:"」";color:var(--rule2);font-family:var(--fd)}
+
+/* ── 动作条 ───────────────────────────────────────────────── */
+/* 平时压到 55% 不抢视线，指针悬停或键盘聚焦时才亮起来。
+   不压得更狠是有意的：偏好学习正缺样本，按钮看不见就没人点。
+   触屏没有 hover，那里一直是全亮的。 */
+.acts{display:flex;gap:7px;margin-top:12px;opacity:.55;transition:opacity .18s}
+.item:hover .acts,.acts:focus-within,li:hover>.acts,li:hover .acts{opacity:1}
+@media(hover:none){.acts{opacity:1}}
+.acts button{border:1px solid var(--rule);background:transparent;color:var(--ink3);
+border-radius:5px;padding:2.5px 10px;cursor:pointer;font:inherit;font-size:11.5px}
 .acts button:hover{border-color:var(--acc);color:var(--acc)}
 .acts button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+[data-aid].gone{opacity:.3}
+
+/* ── 新闻 ─────────────────────────────────────────────────── */
+/* 标题独占一行、上字号、用标题体 —— 之前它和概括挤在同一行同一号，
+   36 条下来分不出哪句是标题。 */
 ol.news{list-style:none;padding:0;margin:0;counter-reset:n}
-ol.news li{counter-increment:n;padding:9px 0 9px 30px;border-bottom:1px solid var(--line);
-position:relative;font-size:14.5px}
-ol.news li::before{content:counter(n);position:absolute;left:0;top:9px;
-color:var(--mut);font-size:12px;font-variant-numeric:tabular-nums}
-ol.news li a{text-decoration:none}
-ol.news li a:hover{color:var(--acc)}
-ol.news .src{color:var(--mut);font-size:12px;margin-left:6px}
-.empty{color:var(--mut);padding:30px 0;text-align:center}
-.bucket{display:flex;align-items:baseline;gap:10px;margin:34px 0 4px;
-padding:7px 0 6px;border-top:2px solid var(--acc)}
-.bucket b{font-size:16px;color:var(--acc)}
-.bucket span{font-size:12px;color:var(--mut)}
-.bucket .n{margin-left:auto;font-variant-numeric:tabular-nums}
-.noitem{color:var(--mut);font-size:13.5px;padding:10px 0 4px;font-style:italic}
-.missing{color:var(--warn);font-size:13px;margin:8px 0 0}
-ol.news li .nv{display:block;color:var(--fg);font-size:14px;margin-top:4px}
+ol.news>li{counter-increment:n;display:grid;grid-template-columns:32px minmax(0,1fr);
+gap:0 14px;padding:16px 0 15px;border-bottom:1px solid var(--rule)}
+ol.news>li:last-child{border-bottom:none}
+ol.news>li::before{content:counter(n,decimal-leading-zero);font-family:var(--fn);
+font-size:13px;color:var(--ink3);grid-row:1/3;text-align:right;padding-top:4px;
+font-variant-numeric:tabular-nums}
+.ntitle{font-family:var(--fd);font-size:17.5px;font-weight:600;line-height:1.46;
+display:block;margin-bottom:3px}
+.ntitle:hover{color:var(--acc)}
+.nmeta{font-size:11.5px;color:var(--ink3);margin-bottom:6px;display:flex;gap:7px;
+flex-wrap:wrap;align-items:center}
+.nv{font-size:14px;line-height:1.72;color:var(--ink2);margin:0}
+ol.news>li>.acts{margin-top:9px}
+/* 搜索 / 收藏夹 / 历史 复用同一个列表，但它们只有标题 */
+ol.news>li.plain{padding:9px 0}
+ol.news>li.plain .ntitle{font-size:15.5px;margin-bottom:1px}
+ol.news.nonum{counter-reset:none}
+ol.news.nonum>li{grid-template-columns:minmax(0,1fr)}
+ol.news.nonum>li::before{content:none}
+
+/* ── 候选池 ───────────────────────────────────────────────── */
 ol.pool{list-style:none;padding:0;margin:0}
-ol.pool li{display:flex;align-items:center;gap:9px;flex-wrap:wrap;
-padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}
-ol.pool li a{text-decoration:none;flex:1 1 300px;min-width:0}
+ol.pool li{display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+padding:7px 0;border-bottom:1px solid var(--rule);font-size:14px}
+ol.pool li a{flex:1 1 320px;min-width:0}
 ol.pool li a:hover{color:var(--acc)}
-ol.pool .sc{font-variant-numeric:tabular-nums;color:var(--mut);font-size:12px;
-min-width:44px}
-ol.pool .src{color:var(--mut);font-size:12px}
-ol.pool .acts{margin:0;gap:6px}
-ol.pool .acts button{padding:2px 8px;font-size:12px}
-table.w{width:100%;border-collapse:collapse;font-size:13.5px}
-table.w td,table.w th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
-.bar{height:9px;background:var(--acc);border-radius:5px;display:inline-block;
-vertical-align:middle}
+ol.pool .sc{font-family:var(--fn);font-variant-numeric:tabular-nums;
+color:var(--ink3);font-size:12px;min-width:42px}
+ol.pool .src{color:var(--ink3);font-size:11.5px}
+ol.pool .acts{margin:0;gap:5px}
+
+/* ── 提示 / 空态 / 表格 ────────────────────────────────────── */
+.perm{border:1px solid var(--warn);border-left-width:3px;border-radius:6px;
+background:color-mix(in srgb,var(--warn) 7%,transparent);
+padding:12px 15px;margin-bottom:26px;font-size:13.5px}
+.perm h3{margin:0 0 6px;font-size:13px;color:var(--warn);letter-spacing:.03em}
+.perm ul{margin:0;padding-left:18px}.perm li{margin:4px 0}
+.note{color:var(--ink3);font-size:13px;line-height:1.7;margin:10px 0 0;
+padding:10px 13px;background:var(--paper2);border-radius:6px}
+.noitem{color:var(--ink3);font-size:13px;padding:12px 0 2px;font-style:italic}
+.missing{color:var(--warn);font-size:13px;margin:8px 0 0}
+.empty{color:var(--ink3);padding:60px 0;text-align:center;font-size:14px}
+table.w{width:100%;border-collapse:collapse;font-size:13.5px;margin:6px 0 18px}
+table.w td,table.w th{padding:6px 9px;border-bottom:1px solid var(--rule);text-align:left}
+table.w th{font-size:11px;letter-spacing:.1em;color:var(--ink3);text-transform:uppercase;
+font-weight:600}
+table.w td{font-variant-numeric:tabular-nums}
+.bar{height:8px;background:var(--acc);border-radius:4px;display:inline-block;
+vertical-align:middle;opacity:.75}
 .bar.up{background:var(--ok)}.bar.down{background:var(--warn)}
-.afwrap{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));
-gap:18px;margin-top:10px}
-.afwrap table{overflow-x:auto;display:block}
-footer{margin-top:50px;padding-top:16px;border-top:1px solid var(--line);
-color:var(--mut);font-size:12px}
+.afwrap{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:18px}
+footer{margin-top:56px;padding-top:16px;border-top:1px solid var(--rule);
+color:var(--ink3);font-size:12px;line-height:1.7}
+footer a{color:var(--acc)}
+code{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:.9em;
+background:var(--sunk);padding:1px 5px;border-radius:4px}
+
+/* 入场动画**只动 transform，绝不从 opacity:0 起步**。
+   带 `both` 填充的 opacity:0 意味着：只要动画因任何原因没推进（页面未合成、
+   动画被暂停），整篇简报就永久停在全透明——白屏。实测本地无头环境里就是
+   这样，.item 与 .read 的 opacity 卡在 0。位移卡住最多是低 8px，看不出来；
+   透明度卡住是内容全没了。阅读工具不接受这种失败模式。 */
+@keyframes rise{from{transform:translateY(8px)}}
+@keyframes unfold{from{transform:translateY(-5px)}}
+
+/* ── 窄屏：左栏收到顶部，目录折进一个 details ─────────────── */
+.railbtn{display:none}
+@media(max-width:900px){
+ .shell{grid-template-columns:1fr}
+ .rail{position:static;height:auto;border-right:none;
+  border-bottom:1px solid var(--rule);padding:16px 18px}
+ .read{padding:22px 18px 70px;max-width:none}
+ .pages{flex-direction:row;flex-wrap:wrap;gap:4px}
+ .pages a{padding:4px 10px;background:var(--sunk)}
+ .railh{margin:16px 0 6px;padding-top:12px}
+ .toc{max-height:none}
+ .item h3{font-size:19px}
+ .ntitle{font-size:16.5px}
+}
+@media(prefers-reduced-motion:reduce){
+ html{scroll-behavior:auto}
+ *{animation:none !important;transition:none !important}
+}
+@media print{
+ .rail,.acts,form.search{display:none}
+ .shell{display:block}.read{padding:0;max-width:none}
+ body::after{display:none}
+ details.ex[open] summary{display:none}
+ details.ex{margin-top:6px}
+}
 """
 
 JS = """
 (function(){
  function post(u,b){try{fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},
    body:JSON.stringify(b),keepalive:true});}catch(e){}}
+
  // impressions: one per article per pageview
  var seen={};
  var io=new IntersectionObserver(function(es){es.forEach(function(e){
@@ -188,11 +392,54 @@ JS = """
 
  document.addEventListener('click',function(ev){
    var b=ev.target.closest('button[data-act]');if(!b)return;
-   var id=+b.closest('[data-aid]').dataset.aid, act=b.dataset.act;
+   var host=b.closest('[data-aid]');if(!host)return;
+   var id=+host.dataset.aid, act=b.dataset.act;
    post('/api/'+act,{id:id});
-   if(act==='fav'){b.classList.toggle('on');b.textContent=b.classList.contains('on')?'★ 已收藏':'☆ 收藏';}
-   if(act==='dismiss'){var c=b.closest('article');c.style.opacity=.35;b.textContent='已标记没用';}
+   if(act==='fav'){b.classList.toggle('on');
+     b.textContent=b.classList.contains('on')?'\\u2605 \\u5df2\\u6536\\u85cf':'\\u2606 \\u6536\\u85cf';}
+   if(act==='dismiss'){host.classList.add('gone');
+     b.textContent='\\u5df2\\u6807\\u8bb0\\u6ca1\\u7528';}
  });
+
+ // 展开「精华摘抄」= 一次明确的兴趣表态，进 events 表喂 learn.py。
+ // 每篇每次浏览只报一次，反复开合不刷量。
+ var opened={};
+ document.querySelectorAll('details.ex').forEach(function(d){
+   d.addEventListener('toggle',function(){
+     if(!d.open)return;
+     var host=d.closest('[data-aid]');if(!host)return;
+     var id=+host.dataset.aid;
+     if(opened[id])return;opened[id]=1;
+     post('/api/expand',{id:id});
+   });
+ });
+
+ // 目录高亮：取已经越过视口上沿、且离上沿最近的那个板块标题。
+ // 用 scroll 事件而不是 IntersectionObserver —— IO 的回调绑在渲染帧上，
+ // 页面在后台标签页、或导出的 HTML 尚未合成时一次都不回调，高亮会永远停在
+ // 错的位置。实测这个环境里 6 个 target 观察 500ms，回调 0 次。
+ var links={},order=[],mark=0;
+ document.querySelectorAll('.toc a[data-toc]').forEach(function(a){
+   links[a.dataset.toc]=a;order.push(a.dataset.toc);});
+ function spy(){
+   var cur=order[0];
+   for(var i=0;i<order.length;i++){
+     var el=document.getElementById(order[i]);
+     if(el&&el.getBoundingClientRect().top<=140)cur=order[i];
+   }
+   for(var k in links)links[k].classList.toggle('on',k===cur);
+ }
+ if(order.length){
+   addEventListener('scroll',function(){
+     var t=Date.now();if(t-mark<80)return;mark=t;spy();},{passive:true});
+   addEventListener('resize',spy,{passive:true});
+   // 点目录先立刻高亮，不等滚动落定
+   document.querySelectorAll('.toc a[data-toc]').forEach(function(a){
+     a.addEventListener('click',function(){
+       for(var k in links)links[k].classList.toggle('on',k===a.dataset.toc);
+       mark=Date.now()+400;});});
+   spy();
+ }
 
  // dwell: report seconds spent with the page visible
  var start=Date.now(),acc=0;
@@ -206,6 +453,40 @@ JS = """
 })();
 """
 
+
+# ---------------------------------------------------------------------------
+# 目录
+# ---------------------------------------------------------------------------
+
+# 属性顺序是固定写死的，正则才敢这么严。所有目录锚点都由 `_anchor()` 生成，
+# 手写 <h2> 不会进目录 —— 这是刻意的：目录只列真板块。
+_TOC_RE = re.compile(
+    r'id="(?P<id>[^"]+)" data-nav="(?P<label>[^"]*)"'
+    r' data-navlv="(?P<lv>\d)" data-navn="(?P<n>[^"]*)"')
+
+
+def _anchor(aid: str, label: str, level: int, n) -> str:
+    """The four attributes `_toc` scans for. Emit order matters — see _TOC_RE."""
+    return (f'id="{esc(aid)}" data-nav="{esc(label)}" data-navlv="{level}" '
+            f'data-navn="{esc(n) if n not in (None, "") else ""}"')
+
+
+def _toc(body: str) -> str:
+    items = [(m.group("id"), m.group("label"), int(m.group("lv")), m.group("n"))
+             for m in _TOC_RE.finditer(body)]
+    if len(items) < 2:
+        return ""            # 单板块的页面不需要目录，给它反而是噪音
+    links = "".join(
+        f'<a href="#{esc(i)}" data-toc="{esc(i)}" class="lv{lv}">'
+        f'<span class="tl">{esc(lab)}</span>'
+        + (f'<span class="tn">{esc(n)}</span>' if n else "")
+        + "</a>" for i, lab, lv, n in items)
+    return f'<div class="railh">本页目录</div><nav class="toc">{links}</nav>'
+
+
+# ---------------------------------------------------------------------------
+# 组件
+# ---------------------------------------------------------------------------
 
 def _perm_block(conn) -> str:
     rows = conn.execute(
@@ -221,28 +502,37 @@ def _perm_block(conn) -> str:
             f'（不是没有内容，是没权限拿）</h3><ul>{items}</ul></div>')
 
 
-def _card(r, favs: set[int]) -> str:
-    aid = r["article_id"] if "article_id" in r.keys() else r["id"]
-    chips = []
-    if r["lane"] == "ai":
-        chips.append('<span class="chip ai">AI</span>')
-    else:
-        chips.append('<span class="chip biz">商业</span>')
+def _chips(r) -> str:
+    out = ['<span class="chip ai">AI</span>' if r["lane"] == "ai"
+           else '<span class="chip biz">商业</span>']
     # 徽章说的是**直通的理由**，不是信源层级。以前拿 source_tier=='S' 推，
     # 结果虎嗅镜像的普通稿也顶着「公众号直通」——既不是公众号，也不是直通。
     # 现在照 allocate 写下的原文显示：公众号读得到就写公众号，读不到走官网替补
     # 就写官网渠道，让人一眼看出这篇是替补而不是编辑选的。
     why = r["must_include"] if "must_include" in r.keys() else None
     if why:
-        chips.append(f'<span class="chip mp">⭐ {esc(why)}</span>')
+        out.append(f'<span class="chip mp">⭐ {esc(why)}</span>')
     if r["weight_lane"] == "evergreen":
-        chips.append('<span class="chip">长青</span>')
+        out.append('<span class="chip">长青</span>')
     if "is_explore" in r.keys() and r["is_explore"]:
-        chips.append('<span class="chip ex">🎲 探索位</span>')
+        out.append('<span class="chip ex">🎲 探索位</span>')
     if r["paywalled"]:
         note = ((r["paywall_resolution"] or "").startswith("summary_only")
                 and "仅公开摘要" or "开放渠道替代")
-        chips.append(f'<span class="chip">付费墙 · {note}</span>')
+        out.append(f'<span class="chip">付费墙 · {note}</span>')
+    return "".join(out)
+
+
+def _acts(aid: int, favs: set[int]) -> str:
+    on = " on" if aid in favs else ""
+    txt = "★ 已收藏" if aid in favs else "☆ 收藏"
+    return (f'<div class="acts"><button data-act="fav" class="{on.strip()}">{txt}'
+            f'</button><button data-act="dismiss">✕ 没用</button></div>')
+
+
+def _insight(r, favs: set[int], n: int, i: int) -> str:
+    """一条长文。默认态只有标题 + 概括，摘抄折在 <details> 里。"""
+    aid = r["article_id"] if "article_id" in r.keys() else r["id"]
 
     excerpt = ""
     raw = r["excerpt"] if "excerpt" in r.keys() else ""
@@ -253,8 +543,10 @@ def _card(r, favs: set[int]) -> str:
             quotes = [raw]
         if isinstance(quotes, list) and quotes:
             lis = "".join(f"<li>{esc(q)}</li>" for q in quotes)
-            excerpt = f'<ul class="excerpt">{lis}</ul>'
-    else:
+            excerpt = (f'<details class="ex"><summary>精华摘抄'
+                       f'<span class="exn">{len(quotes)} 段</span></summary>'
+                       f'<ul class="quotes">{lis}</ul></details>')
+    if not excerpt:
         # Missing content is shown, never papered over: a card that silently
         # falls back to the RSS blurb reads as finished work and the gap never
         # gets fixed.
@@ -268,21 +560,17 @@ def _card(r, favs: set[int]) -> str:
     else:
         verdict = esc(verdict)
 
-    fav_on = " on" if aid in favs else ""
-    fav_txt = "★ 已收藏" if aid in favs else "☆ 收藏"
     title = (r["headline"] if "headline" in r.keys() and r["headline"]
              else r["title"])
-
-    return f"""<article class="card" data-aid="{aid}">
+    return f"""<article class="item" data-aid="{aid}" style="--i:{i}">
+<div class="ihead"><span class="rank">{n:02d}</span><div class="ibody">
 <h3><a href="/go/{aid}" target="_blank" rel="noopener">{esc(title)}</a></h3>
-<div class="meta">{''.join(chips)}<span>{esc(r['source'])}</span>
+<div class="meta">{_chips(r)}<span class="src">{esc(r['source'])}</span>
 <span>{esc(to_bj(r['published_at']))}</span></div>
 <p class="verdict">{verdict}</p>
 {excerpt}
-<div class="acts">
-<button data-act="fav" class="{fav_on.strip()}">{fav_txt}</button>
-<button data-act="dismiss">✕ 没用</button>
-</div></article>"""
+{_acts(aid, favs)}
+</div></div></article>"""
 
 
 def affinity_panel(conn) -> str:
@@ -297,9 +585,9 @@ def affinity_panel(conn) -> str:
         d = learn.source_affinity(conn)
     except Exception:
         return ""
+    head = (f'<h2 class="sec" {_anchor("sec-aff", "信源亲和度", 1, "")}>信源亲和度</h2>')
     if not d["total"]:
-        return ('<h2 class="sec">信源亲和度</h2>'
-                '<p class="noitem">还没有数据。跑 '
+        return (head + '<p class="noitem">还没有数据。跑 '
                 '<code>python scripts/learn.py --seed-from-digests</code> '
                 '用历史曝光冷启动，或先在简报里点几篇文章。</p>')
 
@@ -310,9 +598,9 @@ def affinity_panel(conn) -> str:
             f'</span> {r["mean"]:.3f}</td>'
             f'<td>{r["n"]:.1f}</td></tr>' for r in items)
 
-    return f"""<h2 class="sec">信源亲和度</h2>
-<p class="noitem">从点击 / 收藏 / 标记没用学到的信源偏好（Beta-Bernoulli 后验均值）。
-它以 <code>affinity.source_w</code> 的权重进入每篇文章的最终分。
+    return f"""{head}
+<p class="note">从点击 / 收藏 / 展开摘抄 / 标记没用学到的信源偏好（Beta-Bernoulli
+后验均值）。它以 <code>affinity.source_w</code> 的权重进入每篇文章的最终分。
 共 {d['total']} 个信源有证据；「证据」列是累计的正负样本量，数字小说明还不可靠。</p>
 <div class="afwrap">
 <table class="w"><thead><tr><th>更想看的 Top5</th><th>后验均值</th><th>证据</th></tr></thead>
@@ -325,9 +613,9 @@ def affinity_panel(conn) -> str:
 def pool_body(conn, date: str, favs: set[int], limit: int = 400) -> str:
     """当日全部候选，按分数降序，每条一行带收藏/没用。
 
-    简报一天只有 50 条，偏好学习能拿到的反馈样本太少（affinity 表至今才 23 条
-    记录）。候选池把可反馈的样本量提到几百条——Beta-Bernoulli 后验和逻辑回归
-    SGD 的收敛速度是数量级的差别，这是「越用越准」的前提。
+    简报一天只有 60 条，偏好学习能拿到的反馈样本太少。候选池把可反馈的样本量
+    提到几百条——Beta-Bernoulli 后验和逻辑回归 SGD 的收敛速度是数量级的差别，
+    这是「越用越准」的前提。
     """
     picked = {r["article_id"] for r in conn.execute(
         "SELECT article_id FROM digests WHERE date=?", (date,))}
@@ -344,10 +632,11 @@ def pool_body(conn, date: str, favs: set[int], limit: int = 400) -> str:
         return ('<h2 class="sec">候选池</h2><p class="noitem">还没有打过分的候选。'
                 '先跑 <code>python scripts/daily.py --skip-guard</code>。</p>')
 
-    out = [f'<h2 class="sec">候选池 · {len(rows)} 条</h2>',
-           '<p class="noitem">当日全部候选，按九维总分降序。'
+    out = [f'<h2 class="sec" {_anchor("sec-pool", "候选池", 1, len(rows))}>候选池'
+           f'<span class="n">{len(rows)} 条</span></h2>',
+           '<p class="note">当日全部候选，按九维总分降序。'
            '<b>点这里的「☆收藏」和「✕没用」是训练偏好算法最快的方式</b>——'
-           '简报一天只有 50 条，这里有几百条。已进简报的标了「已入选」。</p>',
+           '简报一天只有几十条，这里有几百条。已进简报的标了「已入选」。</p>',
            '<ol class="pool">']
     for r in rows:
         chips = ['<span class="chip ai">AI</span>' if r["lane"] == "ai"
@@ -360,9 +649,9 @@ def pool_body(conn, date: str, favs: set[int], limit: int = 400) -> str:
             chips.append('<span class="chip">仅摘要</span>')
         fav_on = " on" if r["id"] in favs else ""
         fav_txt = "★ 已收藏" if r["id"] in favs else "☆ 收藏"
-        dim = ' style="opacity:.4"' if r["id"] in dismissed else ""
+        dim = " gone" if r["id"] in dismissed else ""
         out.append(
-            f'<li data-aid="{r["id"]}"{dim}>'
+            f'<li data-aid="{r["id"]}" class="{dim.strip()}">'
             f'<span class="sc">{(r["final_score"] or 0):.3f}</span>'
             f'<a href="/go/{r["id"]}" target="_blank" rel="noopener">'
             f'{esc(r["title"])}</a>'
@@ -384,19 +673,28 @@ def page(conn, *, title: str, body: str, date: str, active: str = "today") -> st
     nav = "".join(
         f'<a href="{u}" class="{"on" if k == active else ""}">{t}</a>'
         for k, u, t in tabs)
+    try:
+        wd = "周" + WEEKDAY[datetime.strptime(date, "%Y-%m-%d").weekday()]
+    except ValueError:
+        wd = ""
     return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{esc(title)}</title><style>{CSS}</style></head><body><div class="wrap">
-<header class="top"><div class="brand"><h1>PM Radar</h1>
-<span class="date">{esc(date)}</span></div>
-<nav class="tabs">{nav}</nav>
+<title>{esc(title)}</title><style>{CSS}</style></head><body>
+<div class="shell">
+<aside class="rail">
+<a class="brand" href="/"><span class="row">{BRAND_SVG}<span class="wm">PM Radar</span></span>
+<span class="tag">面向 AI 产品经理的每日筛选</span></a>
+<div class="rday">{esc(date)} · {wd}</div>
+<nav class="pages">{nav}</nav>
+{_toc(body)}
 <form class="search" action="/search" method="get">
-<input name="q" placeholder="搜索全部历史文章（标题 / 摘要 / 正文 / 信源）" autocomplete="off">
-<button>搜索</button></form></header>
+<input name="q" placeholder="搜索全部历史" autocomplete="off"><button>搜</button></form>
+</aside>
+<main class="read">
 {body}
-<footer>PM Radar · 面向 AI 产品经理的每日筛选 · 点击与收藏会持续调整推荐权重
+<footer>PM Radar · 内容第一 · 点击、收藏与展开摘抄都会持续调整推荐权重
 （<a href="/weights">看它学到了什么</a>）</footer>
-</div>
+</main></div>
 <script>const DWELL_MIN={cfg['server']['dwell_report_sec']},DIGEST_DATE="{esc(date)}";
 {JS}</script></body></html>"""
 
@@ -424,13 +722,14 @@ def digest_body(conn, date: str, favs: set[int]) -> str:
 
     out = [_perm_block(conn)]
     if ins:
-        out.append('<h2 class="sec">行业洞见</h2>')
+        out.append(f'<h2 class="sec" {_anchor("sec-insight", "行业洞见", 1, len(ins))}>'
+                   f'行业洞见<span class="n">{len(ins)} 篇</span></h2>')
         # 配额凑不满就留空位说明白，不许放宽题材去凑数。
         cfg_q = settings()["quota"]
         n_biz = sum(1 for r in ins if r["lane"] != "ai")
         if n_biz < cfg_q["insight_biz"]:
             out.append(
-                f'<p class="noitem">非 AI 长文 {n_biz}/{cfg_q["insight_biz"]} 篇'
+                f'<p class="note">非 AI 长文 {n_biz}/{cfg_q["insight_biz"]} 篇'
                 f'{"　—— 今日无合格非 AI 长文" if n_biz == 0 else ""}。'
                 f'题材只收互联网/科技/快消/电商/内容娱乐/商业方法论，'
                 f'金融投资与生活类一律不进，宁缺勿滥。</p>')
@@ -438,33 +737,42 @@ def digest_body(conn, date: str, favs: set[int]) -> str:
         for r in ins:
             grouped.setdefault(
                 bucket_of(r["published_at"], r["weight_lane"]) or "d7", []).append(r)
+        n = 0
         for key, label, hint in BUCKET_SECTIONS:
             items = grouped.get(key, [])
-            out.append(f'<div class="bucket"><b>{label}</b><span>{hint}</span>'
+            out.append(f'<div class="bucket" {_anchor("b-" + key, label, 2, len(items))}>'
+                       f'<b>{label}</b><span>{hint}</span>'
                        f'<span class="n">{len(items)} 篇</span></div>')
             if not items:
                 out.append(f'<p class="noitem">{BUCKET_EMPTY[key]}</p>')
                 continue
             cur = None
-            for r in sorted(items, key=lambda x: (x["tier"] or 3, x["position"])):
+            for i, r in enumerate(sorted(items,
+                                         key=lambda x: (x["tier"] or 3, x["position"]))):
                 if r["tier"] != cur:
                     cur = r["tier"]
                     out.append(f'<div class="tierhead"><b>{TIER_LABEL.get(cur, "")}</b>'
                                f'<span>{TIER_HINT.get(cur, "")}</span></div>')
-                out.append(_card(r, favs))
+                n += 1
+                out.append(_insight(r, favs, n, i))
     if news:
-        out.append('<h2 class="sec">新闻</h2><ol class="news">')
-        for r in news:
+        out.append(f'<h2 class="sec" {_anchor("sec-news", "新闻", 1, len(news))} '
+                   f'style="margin-top:52px">新闻'
+                   f'<span class="n">{len(news)} 条</span></h2><ol class="news">')
+        for r in news:                    # 序号由 CSS counter 出，不需要 enumerate
             title = r["headline"] or r["title"]
             body = (esc(r["verdict"]) if r["verdict"] else
                     '<span class="missing">概括缺失 —— 只有标题，'
                     '尚未写「发生了什么 + 背景 + 对 AI PM 的意义」</span>')
-            out.append(f'<li data-aid="{r["article_id"]}">'
-                       f'<a href="/go/{r["article_id"]}" target="_blank" '
-                       f'rel="noopener">{esc(title)}</a>'
-                       f'<span class="src">{esc(r["source"])} · '
-                       f'{esc(to_bj(r["published_at"]))}</span>'
-                       f'<span class="nv">{body}</span></li>')
+            chip = ('<span class="chip ai">AI</span>' if r["lane"] == "ai"
+                    else '<span class="chip biz">商业</span>')
+            out.append(
+                f'<li data-aid="{r["article_id"]}">'
+                f'<div><a class="ntitle" href="/go/{r["article_id"]}" target="_blank" '
+                f'rel="noopener">{esc(title)}</a>'
+                f'<div class="nmeta">{chip}<span>{esc(r["source"])}</span>'
+                f'<span>{esc(to_bj(r["published_at"]))}</span></div>'
+                f'<p class="nv">{body}</p>{_acts(r["article_id"], favs)}</div></li>')
         out.append("</ol>")
     return "".join(out)
 

@@ -16,10 +16,29 @@ Two learners run side by side, on purpose:
      prior handles cold start honestly: a brand-new source is not condemned for
      having no data, it simply sits at neutral until evidence arrives.
 
-Labels come from events: favorite +1.0, click +0.5, dwell +0.2, dismiss -0.5,
-and an impression with none of those is the negative class. Learning only runs
-once there is enough evidence (settings.learning.min_events_to_update);
-before that the baseline weights stand, which is a design choice, not a gap.
+Labels come from events: favorite +1.0, click +0.5, expand +0.4 (opened the
+「精华摘抄」 disclosure), dwell +0.2, dismiss -0.5, and an impression with none
+of those is the negative class. Learning only runs once there is enough evidence
+(settings.learning.min_events_to_update); before that the baseline weights
+stand, which is a design choice, not a gap.
+
+**「没读完的那几天」不许算数** —— 曝光转负证据的两道闸
+  Both learners treat "shown and not acted on" as the negative class. On a
+  60-item digest that is a lie by default: 2026-08-08 recorded 297 impressions
+  and 0 clicks, so every source on the page took 297 units of negative evidence
+  for the crime of being scrolled past. It showed: `aihot_selected` sat at
+  α=1.0 / β=42.0 — posterior 0.023 — making the source we show MOST the one the
+  model liked LEAST. `seed_from_digests` already had the guard; the live paths
+  did not. Now they all share it:
+    * only days with a real interaction (click/favorite/expand/dismiss) may
+      contribute negative evidence — a day with no interaction is a day we
+      cannot read, not a day of rejection;
+    * even then an unread impression counts `impression_negative_weight`
+      (0.25), not 1.0. Not clicking item #47 of 60 is weak evidence, not proof.
+  And dimension weights are refit at most every `weight_update_interval_days`
+  (7) rather than on every daily run, so a single unrepresentative day cannot
+  move them. Affinity still refreshes daily: it is a posterior, accumulating is
+  what it is for.
 
 Run:
     python scripts/learn.py --run
@@ -34,6 +53,7 @@ import math
 import random
 import sys
 from collections import defaultdict
+from datetime import datetime, timezone
 
 import _bootstrap  # noqa: F401
 
@@ -61,17 +81,34 @@ def sigmoid(z: float) -> float:
 # training data
 # ---------------------------------------------------------------------------
 
+ACTED = ("click", "favorite", "dismiss", "expand")
+
+
+def engaged_days(conn) -> set[str]:
+    """Digest dates on which the user did something deliberate.
+
+    A day with impressions but no action is not a day of rejection — it is a
+    day we cannot read. See the module docstring for the 297-impression case
+    that made this necessary.
+    """
+    q = ",".join("?" * len(ACTED))
+    return {r["digest_date"] for r in conn.execute(
+        f"""SELECT DISTINCT digest_date FROM events
+             WHERE type IN ({q}) AND digest_date IS NOT NULL""", ACTED)}
+
+
 def gather(conn, lookback_days: int) -> list[dict]:
     """One training row per (article, lane) that was actually shown."""
     L = settings()["learning"]
     rows = conn.execute(
-        """SELECT e.article_id, e.type, e.value, e.ts,
+        """SELECT e.article_id, e.type, e.value, e.ts, e.digest_date,
                   a.features_json, a.weight_lane
              FROM events e JOIN articles a ON a.id = e.article_id
             WHERE e.ts >= datetime('now', ?)
               AND a.features_json IS NOT NULL AND a.features_json != ''""",
         (f"-{lookback_days} days",),
     ).fetchall()
+    ok_days = engaged_days(conn)
 
     by_article: dict[int, dict] = {}
     for r in rows:
@@ -79,19 +116,29 @@ def gather(conn, lookback_days: int) -> list[dict]:
             "features_json": r["features_json"],
             "weight_lane": r["weight_lane"] or "main",
             "types": defaultdict(float),
+            "shown_days": set(),
         })
         rec["types"][r["type"]] = max(rec["types"][r["type"]], r["value"] or 1.0)
+        if r["type"] == "impression" and r["digest_date"]:
+            rec["shown_days"].add(r["digest_date"])
 
     out = []
     for aid, rec in by_article.items():
         t = rec["types"]
-        if "impression" not in t and not (t.keys() & {"click", "favorite"}):
+        acted = bool(t.keys() & set(ACTED))
+        if "impression" not in t and not acted:
             continue                       # never shown, no signal to learn from
+        # 曝光过、但那天没有任何互动 —— 拿它当负样本就是在教模型
+        # 「我那天没读完 = 我不喜欢这些」。丢掉，不训练。
+        if not acted and not (rec["shown_days"] & ok_days):
+            continue
         label = 0.0
         if t.get("favorite"):
             label = max(label, L["label_favorite"])
         if t.get("click"):
             label = max(label, L["label_click"])
+        if t.get("expand"):
+            label = max(label, L["label_expand"])
         if t.get("dwell", 0) >= L["dwell_threshold_sec"]:
             label = max(label, L["label_dwell"])
         if t.get("dismiss"):
@@ -198,31 +245,49 @@ def save_weights(conn, lane: str, w: dict, note: str) -> int:
 # B. entity affinity
 # ---------------------------------------------------------------------------
 
-def update_affinity(conn, lookback_days: int) -> int:
+def update_affinity(conn, lookback_days: int, *, verbose: bool = False) -> int:
+    """Full recompute of the Beta posteriors over the lookback window.
+
+    Note this REPLACES alpha/beta rather than accumulating (see the ON CONFLICT
+    below) — which is what lets the two guards below actually undo the damage
+    already recorded, instead of only stopping new damage.
+    """
     L = settings()["learning"]
+    w_neg = L.get("impression_negative_weight", 0.25)
     rows = conn.execute(
-        """SELECT e.article_id, e.type, e.value,
+        """SELECT e.article_id, e.type, e.value, e.digest_date,
                   a.source_key, a.category, a.tags
              FROM events e JOIN articles a ON a.id = e.article_id
             WHERE e.ts >= datetime('now', ?)""",
         (f"-{lookback_days} days",),
     ).fetchall()
+    ok_days = engaged_days(conn)
 
     per: dict[int, dict] = {}
     meta: dict[int, tuple] = {}
+    shown: dict[int, set] = {}
     for r in rows:
         per.setdefault(r["article_id"], defaultdict(float))
         per[r["article_id"]][r["type"]] = max(
             per[r["article_id"]][r["type"]], r["value"] or 1.0)
         meta[r["article_id"]] = (r["source_key"], r["category"], r["tags"])
+        if r["type"] == "impression" and r["digest_date"]:
+            shown.setdefault(r["article_id"], set()).add(r["digest_date"])
 
     stats: dict[tuple, list] = defaultdict(lambda: [1.0, 1.0])   # Beta(1,1) prior
+    n_muted = 0
     for aid, t in per.items():
         src, cat, tags = meta[aid]
-        pos = (2.0 if t.get("favorite") else 0.0) + (1.0 if t.get("click") else 0.0)
+        pos = ((2.0 if t.get("favorite") else 0.0)
+               + (1.0 if t.get("click") else 0.0)
+               + (0.5 if t.get("expand") else 0.0))
         if t.get("dismiss"):
             pos -= 1.0
-        neg = 1.0 if (t.get("impression") and pos <= 0) else 0.0
+        # 只有「那天确实读过点什么」的日期，其曝光才算负证据；折算后再入账。
+        readable = bool(shown.get(aid, set()) & ok_days)
+        if t.get("impression") and pos <= 0 and not readable:
+            n_muted += 1
+        neg = w_neg if (t.get("impression") and pos <= 0 and readable) else 0.0
         keys = [("source", src or ""), ("category", cat or "")]
         keys += [("tag", x) for x in (tags or "").split(",") if x]
         for k in keys:
@@ -238,6 +303,9 @@ def update_affinity(conn, lookback_days: int) -> int:
                    beta=excluded.beta, updated=excluded.updated""",
             (kind, key, a, b, db.utcnow()))
     conn.commit()
+    if verbose and n_muted:
+        print(f"   忽略 {n_muted} 条「曝光了但那天没有任何互动」的负证据"
+              f"（有互动的日期：{len(ok_days)} 天）")
     return len(stats)
 
 
@@ -245,7 +313,10 @@ def update_affinity(conn, lookback_days: int) -> int:
 # the item was PUT in front of the user, not that they looked at it — impression
 # tracking (IntersectionObserver) only started later. Weighting them at 1.0
 # would let backfilled history outvote every real click for weeks.
-SEED_IMPRESSION_WEIGHT = 0.25
+# Same number, same reason as `learning.impression_negative_weight`, which the
+# live path now uses; read from settings so the two can never drift apart.
+SEED_IMPRESSION_WEIGHT = settings()["learning"].get(
+    "impression_negative_weight", 0.25)
 
 
 def seed_from_digests(conn, *, verbose: bool = False) -> dict:
@@ -343,19 +414,47 @@ def source_affinity(conn, limit: int = 5) -> dict:
 # orchestration
 # ---------------------------------------------------------------------------
 
+def days_since_last_fit(conn) -> float | None:
+    """How long ago the dimension weights were last refit. None = never."""
+    row = conn.execute("SELECT MAX(ts) t FROM weights").fetchone()
+    raw = row["t"] if row else None
+    if not raw:
+        return None
+    for fmt in ("%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%d %H:%M:%S"):
+        try:
+            ts = datetime.strptime(raw, fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        return (datetime.now(timezone.utc) - ts).total_seconds() / 86400.0
+    return None
+
+
 def run(conn, *, verbose: bool = False, force: bool = False) -> int:
     cfg = settings()
     L = cfg["learning"]
     samples = gather(conn, L["lookback_days"])
-    n_aff = update_affinity(conn, L["lookback_days"])
+    # 亲和度每天刷新：它是后验，累积正是它的用途，而且是全量重算，
+    # 所以上面两道闸一上线就能把已经记歪的账重新算对。
+    n_aff = update_affinity(conn, L["lookback_days"], verbose=True)
 
     n_signal = conn.execute(
-        "SELECT COUNT(*) c FROM events WHERE type IN ('click','favorite')"
+        "SELECT COUNT(*) c FROM events WHERE type IN ('click','favorite','expand')"
     ).fetchone()["c"]
 
     if n_signal < L["min_events_to_update"] and not force:
-        print(f"点击/收藏共 {n_signal} 次，未达 {L['min_events_to_update']} 次门槛："
+        print(f"点开原文/收藏/展开摘抄共 {n_signal} 次，"
+              f"未达 {L['min_events_to_update']} 次门槛："
               f"继续使用基线权重（亲和度已更新 {n_aff} 项）")
+        return 0
+
+    # 维度权重不天天重拟。少数几天的行为不足以代表偏好，天天重拟等于让
+    # 「今天没心情读」直接改写排序规则。--force 可以越过它。
+    interval = L.get("weight_update_interval_days", 7)
+    since = days_since_last_fit(conn)
+    if since is not None and since < interval and not force:
+        print(f"距上次重拟维度权重 {since:.1f} 天，未到 {interval} 天周期："
+              f"沿用现有权重（亲和度已更新 {n_aff} 项）。"
+              f"要立即重拟加 --force。")
         return 0
 
     updated = 0

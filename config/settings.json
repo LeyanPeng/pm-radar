@@ -78,15 +78,19 @@
   },
   "learning": {
     "eta": 0.02,
-    "lookback_days": 45,
+    "lookback_days": 60,
+    "weight_update_interval_days": 7,
     "guard_low_mult": 0.5,
     "guard_high_mult": 2.0,
     "label_click": 0.5,
     "label_dwell": 0.2,
     "label_favorite": 1.0,
     "label_dismiss": -0.5,
+    "label_expand": 0.4,
     "dwell_threshold_sec": 20,
-    "min_events_to_update": 25
+    "min_events_to_update": 25,
+    "impression_negative_weight": 0.25,
+    "_comment_cycle": "周期刻意拉长，防「某几天没读完」把权重带偏。实测 2026-08-08 当天 297 次曝光、0 次点击，旧规则会把这 297 条全记成负证据——aihot_selected 已被压到 α=1.0/β=42.0 （后验 0.023），展示得最多的信源反而被学成最不喜欢的。三道闸：(1) weight_update_interval_days 天才重拟一次维度权重（亲和度仍每天刷新，它是后验、本来就累积）；(2) 只有当天有过点击/收藏/展开/标记没用的日期，其曝光才算负证据——没互动的那天读不出任何偏好，「展示了没点」在那种日子里不是信号；(3) 算得上负证据的曝光也只按 impression_negative_weight 折算，一屏 60 条里没点某条，本来就是很弱的证据。"
   },
   "dedupe": {
     "simhash_bits": 64,
