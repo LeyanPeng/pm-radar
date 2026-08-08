@@ -172,15 +172,56 @@ def wake(*, wait_sec: int = 25) -> bool:
     return False
 
 
+class _Browser:
+    """浏览器级连接，只用来开/关后台标签页。"""
+
+    def __init__(self, *, timeout: float = 20.0):
+        v = _http("/json/version", timeout=8)
+        url = (v or {}).get("webSocketDebuggerUrl")
+        if not url:
+            raise ConnectionError("拿不到浏览器级 WebSocket 端点")
+        self.ws = WS(url, timeout=timeout)
+        self._seq = 0
+
+    def call(self, method: str, params: dict | None = None):
+        self._seq += 1
+        mid = self._seq
+        self.ws.send(json.dumps({"id": mid, "method": method,
+                                 "params": params or {}}))
+        while True:
+            msg = json.loads(self.ws.recv())
+            if msg.get("id") == mid:
+                if "error" in msg:
+                    raise RuntimeError(f"{method}: {msg['error']}")
+                return msg.get("result") or {}
+
+    def close(self) -> None:
+        self.ws.close()
+
+
 class Tab:
-    """一个临时标签页。用完即关，免得攒一堆看不见的窗口。"""
+    """一个临时标签页。用完即关，免得攒一堆看不见的窗口。
+
+    **开在后台，不抢焦点。** 原先用 HTTP 的 `PUT /json/new`，那个端点开出来的
+    标签页会把整个 Chrome 窗口顶到最前面 —— 每天 07:40 抓一轮，用户正在干活时
+    屏幕上会毫无征兆地弹出一个浏览器窗口，非常打扰。
+    改走 CDP 的 `Target.createTarget` 并传 `background=true`：同样是新标签页，
+    但不激活、不置前，用户完全无感。
+    """
 
     def __init__(self, *, timeout: float = 30.0):
-        t = _http("/json/new?about:blank", method="PUT")
-        if not isinstance(t, dict) or not t.get("webSocketDebuggerUrl"):
-            raise ConnectionError(f"开标签页失败: {str(t)[:120]}")
-        self.id = t["id"]
-        self.ws = WS(t["webSocketDebuggerUrl"], timeout=timeout)
+        self._browser = _Browser(timeout=timeout)
+        try:
+            r = self._browser.call("Target.createTarget",
+                                   {"url": "about:blank", "background": True})
+            self.id = r.get("targetId")
+            if not self.id:
+                raise ConnectionError(f"开标签页失败: {str(r)[:120]}")
+        except Exception:
+            self._browser.close()
+            raise
+        host = ENDPOINT.split("//", 1)[-1]
+        self.ws = WS(f"ws://{host}/devtools/page/{self.id}", timeout=timeout)
         self._seq = 0
 
     def call(self, method: str, params: dict | None = None,
@@ -208,9 +249,14 @@ class Tab:
     def close(self) -> None:
         self.ws.close()
         try:
-            _http(f"/json/close/{self.id}")
-        except (urllib.error.URLError, OSError):
-            pass
+            self._browser.call("Target.closeTarget", {"targetId": self.id})
+        except (ConnectionError, RuntimeError, OSError, ValueError):
+            try:                       # 兜底：浏览器级连接断了就走 HTTP 关
+                _http(f"/json/close/{self.id}")
+            except (urllib.error.URLError, OSError):
+                pass
+        finally:
+            self._browser.close()
 
 
 def fetch(url: str, *, timeout: int = 35, settle: float = 2.5,

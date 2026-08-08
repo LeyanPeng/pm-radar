@@ -41,6 +41,14 @@ python scripts/install_schedule.py --status
   macOS 用 `launchd`，Linux 用 `systemd --user`
 - **调试端口用 9333 不用 9222。** 本机 Tabbit Browser 占着 9222，而且占的不是
   DevTools —— 探 `/json/version` 会回 404，看起来非常像「CDP 坏了」，很容易误判
+- **那个 Chrome 绝不能抢焦点。** 它每天 07:40 自动干活，用户很可能正在打字。
+  要堵两处，少一处都会弹窗：
+  1. 窗口本身：启动参数带 `--window-position=-32000,-32000`（挪出可视区）。
+     不用 `--headless` —— 微信那道验证是在这个已登录会话里人工过的，
+     headless 会另起上下文，等于把好不容易过掉的验证丢掉
+  2. 新标签页：`scripts/cdp.py` 用 CDP 的 `Target.createTarget` 传 `background=true`，
+     **不要用 HTTP 的 `PUT /json/new`** —— 那个端点开出来的标签页会把整个窗口顶到最前
+  改完实测：取页 240KB 成功，前台窗口仍是原来那个应用
 - **守护型任务的 `ExecutionTimeLimit` 要设 `PT0S`（无限）**，否则调度器会在默认
   72 小时后把它杀掉，退出码长得像崩溃
 - `WakeToRun=false` + `powerguard` 双保险：不在睡眠/锁屏/息屏时干活

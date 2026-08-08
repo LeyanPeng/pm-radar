@@ -249,9 +249,17 @@ def install() -> int:
             CHROME_TASK,
             f"PM Radar 取公众号正文用的常驻 Chrome（CDP {CHROME_PORT}，独立配置目录）",
             CHROME_TRIGGER,
+            # 窗口开在屏幕外：这个 Chrome 是干活用的，不该在用户正打字时
+            # 跳到最前面。-32000 是 Windows 上惯用的「挪出可视区」坐标。
+            # 标签页那边也已经改成后台创建（见 scripts/cdp.py 的 Target.createTarget
+            # background=true），两处都堵住才真的不打扰。
+            # 不用 --headless：那道微信验证是在这个已登录会话里人工过的，
+            # headless 会另起一套上下文，等于把好不容易过掉的验证丢掉。
             f'--remote-debugging-port={CHROME_PORT} '
             f'--user-data-dir="{CHROME_PROFILE}" --no-first-run '
-            f'--no-default-browser-check about:blank',
+            f'--no-default-browser-check '
+            f'--window-position=-32000,-32000 --window-size=1280,900 '
+            f'about:blank',
             limit="PT0S", python=CHROME_EXE,
             cwd=os.path.dirname(CHROME_EXE))
         print(f"{'✅' if ok5 else '❌'} {CHROME_TASK} (登录 +3 分钟，常驻) — {m5}")

@@ -263,6 +263,12 @@ def _run_stage(conn, st: str, date: str, verbose: bool) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description="PM Radar — 每日无人值守流水线")
     ap.add_argument("--no-resume", action="store_true")
+    # `--resume` 是默认行为，本来没有这个开关。但 README、SKILL、routine 里到处
+    # 写着 `daily.py --resume`，argparse 见到不认识的参数直接 exit 2 ——
+    # 于是那条命令每天都在静默失败。与其改四处文档，不如让工具接受它自己文档里
+    # 写的写法；显式声明也比「多余参数被忽略」清楚。
+    ap.add_argument("--resume", action="store_true",
+                    help="断点续跑（默认行为，写出来只为可读性）")
     ap.add_argument("--skip-guard", action="store_true",
                     help="忽略睡眠/息屏门禁（调试用）")
     ap.add_argument("--only", default="", help="逗号分隔的阶段名")
