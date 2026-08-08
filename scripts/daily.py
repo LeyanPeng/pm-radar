@@ -180,36 +180,37 @@ def _run_stage(conn, st: str, date: str, verbose: bool) -> int:
         return conn.execute("SELECT COUNT(*) c FROM articles").fetchone()["c"]
 
     if st == "wechat":
-        # 先跑知乎镜像。微信那条路撞在账号级限频上（拿全新凭证复验过，
-        # 不是 token 级，重新扫码没用），而卡兹克把每篇公众号文章同步到
-        # 知乎专栏、逐日一一对应 —— 免限频、正文一取就有。
-        # 微信直连留着，是因为它仍是唯一权威来源，限频解了自然会接上。
+        # 三个必收号的来源已经固定下来（用户 2026-08-08 定）：
+        #   数字生命卡兹克 → 知乎专栏全量（公众号的完整镜像，逐日一一对应）
+        #   虎嗅          → m.huxiu.com 板块，每个板块头条固定纳入
+        #   36氪          → 它自己的热榜（36kr_hot，collect 阶段已抓）
+        # 微信公众号那条路**已放弃**：文章列表接口撞账号级限频，
+        # 拿全新凭证复验仍被限，免登录替代逐条试过全废
+        # （详见 wechat_api.py --diagnose）。
+        n = 0
         try:
             import zhihu_mirror
-            z = zhihu_mirror.sync(conn, days=3, verbose=verbose)
+            z = zhihu_mirror.sync(conn, verbose=verbose)
             if z["ok"]:
-                print(f"     知乎镜像 窗口内 {z['found']} 篇 · 新入库 "
+                print(f"     卡兹克·知乎全量 {z['found']} 篇 · 新入库 "
                       f"{z['inserted']} · 补正文 {z['bodies']}")
+                n += z["inserted"] + z["bodies"]
             else:
                 print(f"     ⚠️ 知乎镜像不可用：{z['msg']}（已记入权限清单）")
         except Exception as e:                               # noqa: BLE001
             print(f"     ⚠️ 知乎镜像出错：{e}")
-        # 排在 collect 之后、bodies 之前：公众号直连自带正文，
-        # 拿到的条目不必再走 bodies 那一轮（长链走 urllib 只会拿回空壳）。
-        import wechat_api
-        s = wechat_api.sync(conn, days=2, verbose=verbose)
-        if not s["ok"]:
-            print(f"     ⚠️ 公众号直连不可用：{s['msg']}（已记入权限清单）")
-            return 0
-        if s.get("freq"):
-            # 被限频要说出来。不说的话这行就是「窗口内 0 篇」，
-            # 看起来像"今天这几个号没发文章"，而实际是根本没问到。
-            print(f"     ⚠️ 公众号被微信限频，本轮退避（已记入权限清单）"
-                  f"；此前取到 {s['found']} 篇")
-            return 0
-        print(f"     公众号 窗口内 {s['found']} 篇 · 新入库 {s['inserted']}"
-              f" · 补正文 {s['bodies']}")
-        return s["inserted"] + s["bodies"]
+        try:
+            import huxiu_sections
+            h = huxiu_sections.sync(conn, verbose=verbose)
+            if h["ok"]:
+                print(f"     虎嗅·板块 头条 {h['mains']} 篇 · 候选 "
+                      f"{h['others']} 篇 · 补正文 {h['bodies']}")
+                n += h["mains"] + h["others"]
+            else:
+                print(f"     ⚠️ 虎嗅板块不可用：{h['msg']}（已记入权限清单）")
+        except Exception as e:                               # noqa: BLE001
+            print(f"     ⚠️ 虎嗅板块出错：{e}")
+        return n
 
     if st == "bodies":
         import collect

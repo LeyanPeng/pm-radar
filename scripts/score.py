@@ -698,6 +698,27 @@ def allocate(conn, scored: list[dict], *, verbose: bool = False) -> dict:
         must.append(s)
         must_ids.add(s["id"])
 
+    # 虎嗅移动版板块头条：每个板块排在最前、版面最大的那篇固定纳入。
+    # 用户 2026-08-08 定的口径 —— 公众号那条路已放弃，虎嗅改从 m.huxiu.com
+    # 的板块结构读，板块头条本来就是编辑排出来的头条，比我们自己猜更可信。
+    try:
+        import huxiu_sections
+        for cid, (aid, why) in huxiu_sections.picks(conn).items():
+            if aid in must_ids:
+                continue
+            hit = [s for s in fresh if s["id"] == aid]
+            if not hit:
+                continue
+            s = hit[0]
+            s["must_include"] = why
+            s["must_account"] = "虎嗅"
+            s["has_body"] = len(s.get("body_text") or "") > 400
+            must.append(s)
+            must_ids.add(aid)
+            seen_account.add("虎嗅")
+    except Exception:                                       # noqa: BLE001
+        pass          # 采集模块不在或没跑过就当没有板块头条，不影响其余分配
+
     # 公众号渠道读不到时的替补：用同一家媒体**官网**当日最高分长文顶上。
     #
     # 为什么需要：虎嗅和 36氪 的公众号列表接口撞在微信的账号级限频上

@@ -108,7 +108,12 @@ def body_of(zid: str) -> str:
     return body
 
 
-def sync(conn, *, days: int = 3, verbose: bool = False) -> dict:
+def sync(conn, *, days: int = 0, verbose: bool = False) -> dict:
+    """`days=0` 表示不设窗口，把接口返回的全部文章都收进来。
+
+    用户 2026-08-08 定：卡兹克**所有**知乎文章都要。他的知乎专栏就是公众号的
+    完整镜像，逐日一一对应，收全等于把这个号的历史补齐；而时效闸门在
+    score.py 那一侧照常生效，老文章不会挤进当日简报。"""
     ok, why = logged_in()
     if not ok:
         if verbose:
@@ -124,11 +129,11 @@ def sync(conn, *, days: int = 3, verbose: bool = False) -> dict:
         return dict(ok=False, msg=why, found=0, inserted=0, bodies=0)
     db.clear_permission_issue(conn, "zhihu_login")
 
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)) if days else None
     found = inserted = bodies = 0
     for handle, account in MIRRORS.items():
         for it in articles(handle):
-            if datetime.strptime(it["pub"], "%Y-%m-%dT%H:%M:%SZ").replace(
+            if cutoff and datetime.strptime(it["pub"], "%Y-%m-%dT%H:%M:%SZ").replace(
                     tzinfo=timezone.utc) < cutoff:
                 continue
             found += 1
@@ -200,7 +205,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="公众号的知乎镜像（绕开微信限频）")
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--sync", action="store_true")
-    ap.add_argument("--days", type=int, default=3)
+    ap.add_argument("--days", type=int, default=0,
+                    help="只收最近 N 天；0（默认）= 全收")
     a = ap.parse_args()
     conn = db.connect()
     db.init(conn)
