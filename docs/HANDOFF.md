@@ -212,7 +212,7 @@ collect → wechat → bodies → quality → ads → paywall → dedupe
 | 路径 | 作用 |
 |---|---|
 | `agent/SKILL-claude-code.md` | Claude Code 专用的完整流程（原本在 `~/.claude/skills/`） |
-| `agent/claude-scheduled-task.md` | 08:00 定时任务的提示词 |
+| `agent/claude-scheduled-task.md` | **每日 08:00 routine 的完整提示词**（与 `~/.claude/scheduled-tasks/pm-radar-daily/SKILL.md` 同源）。换工具时照它改写即可 —— 它就是「标准工作流」本身 |
 | `ops/tasks/*.xml` | 五个计划任务定义，已脱敏 |
 | `ops/claude-code-settings.json` | Claude Code 命令白名单，仅供参考 |
 | `ops/README.md` | 机器相关那一层 + 换平台要改什么 |
@@ -298,6 +298,33 @@ DeepSeek、Qwen(DashScope 兼容)、Moonshot、智谱、Ollama、LM Studio、vLL
 媒体自己的榜（虎嗅阅读量、36氪自家热榜），0 次额外请求，标注写明是替补渠道。
 
 ---
+
+## 7.5 每日自动化到底是怎么串起来的
+
+```
+07:40  PMRadar-Daily（Windows 计划任务）
+         └─ daily.py：collect → wechat → bodies → quality → ads → paywall
+                      → dedupe → entities → cluster → score → stage_digest
+         └─ 产出 data/shortlist.json + digests 表（摘要留空）
+         └─ 纯 Python，不需要任何模型或 agent 在线
+
+登录 +3   PMRadar-Resume        补跑被睡眠/关机打断的阶段
+每 30 分钟 PMRadar-Chrome/WeChatAPI  两个常驻服务自愈（会不定期自己退出）
+
+08:00  pm-radar-daily（agent routine）
+         └─ 读 AGENTS.md → 读 shortlist.json → 抓原文 → 写三段式
+         └─ qa_digest --check-all 必须十项全绿 → render → learn → 权限清单
+```
+
+**routine 的完整提示词就是 `agent/claude-scheduled-task.md`**，它是自足的
+（每次运行都是全新上下文，不记得上一次）。里面有三条来之不易的规矩：
+
+1. **不许重新定版。** 2026-08-08 这条 routine 就是因为触发了 `stage_digest` 重跑，
+   把前一天已写好的 20+30 条摘要整个冲掉，换成了另一批文章。定版是 07:40 的事，
+   agent 只负责往已定版的条目里填字
+2. **条数现读，不要记。** 上一版把「12 篇 + 20 条」写死在提示词里，配额早改成
+   20+30 了它还在按旧数字办事
+3. **摘抄按锚点从库里抽子串，不要手敲。** 全角引号和非断行连字符几乎必然对不上
 
 ## 8. 接手后建议先做的三件事
 

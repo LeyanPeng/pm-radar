@@ -1,63 +1,138 @@
 ---
 name: pm-radar-daily
-description: 每日 08:00 生成 PM Radar 简报：写行业洞见与新闻摘要、渲染网页与 Markdown、同步 Notion
+description: 每日 08:00 生成 PM Radar 简报：补跑流水线 → 写 20 洞见 + 30 新闻的三段式摘要 → 验收 → 渲染
 ---
 
-生成今天的 PM Radar 每日简报。项目在 C:\Users\22300\pm-radar。
+生成今天的 PM Radar 每日简报。项目根目录 `C:\Users\22300\pm-radar`。
 
-请加载并严格遵循 pm-radar skill（C:\Users\22300\.claude\skills\pm-radar\SKILL.md）中的全部规则，尤其是"摘要铁律"那一节。
+**唯一事实源是仓库里的 `AGENTS.md`**（三条红线、判卷文件、验收命令）。开工先读它，
+以及 `agent/SKILL-claude-code.md`（本工具专用的完整流程）。这两份都在仓库里，
+不在 `~/.claude/` —— 那边只剩一个指路牌。
 
-**执行方式**：第一步先单独执行 `cd C:\Users\22300\pm-radar`（不要和后面的命令用 `;` 或 `&&` 拼在同一行），之后的 `python scripts/*.py` 命令各自单独执行。这是为了匹配 settings.json 里的权限白名单（按命令前缀匹配），拼在一起会导致每天仍然弹确认。
+**执行方式**：先单独执行 `cd C:\Users\22300\pm-radar`，不要用 `;` 或 `&&` 跟后面的
+命令拼行；之后每条 `python scripts/*.py` 各自单独执行。这是为了匹配权限白名单
+（按命令前缀匹配），拼行会导致每天都弹确认。
 
-执行顺序：
+---
 
-1. 先单独 `cd C:\Users\22300\pm-radar`，再单独执行 `python scripts/powerguard.py --json`。
-   如果 active=false，说明机器当时处于睡眠/锁屏/息屏，直接停下并告诉用户，不要强行运行。
+## 1. 门禁
 
-2. `python scripts/daily.py --resume`
-   这会补跑 07:40 计划任务可能错过的阶段（已完成的会秒过）。这是判断数据是否就绪的唯一依据，不要跳过。
+`python scripts/powerguard.py --json`
 
-3. 读 `data/shortlist.json`，得到 12 篇行业洞见（分三档）和 20 条新闻。
+`active=false` 就停下，告诉用户当时机器在睡眠/锁屏/息屏，**不要强行跑**。
 
-4. 对每篇洞见抓原文正文：优先 `curl -s "https://r.jina.ai/<原文URL>"` 省 token，串行调用（限 20 RPM），失败再用 WebFetch。
-   `paywall_resolution` 以 `summary_only:` 开头的，已经找过开放渠道且没找到——不要尝试绕过付费墙、不要找盗版镜像，直接基于公开摘要写并标注"仅基于公开摘要，未获取全文"。
+## 2. 数据就绪（重活 07:40 已经做完，这一步通常秒过）
 
-5. 按三段式写每篇洞见：
-   - 标题（中文；英文源在括号内保留原标题）
-   - 值不值得看（2-3 句）：核心观点是什么 + 谁该读。禁止"本文探讨了…"这类空转句式
-   - 重要内容摘抄（第一档 5-6 条 / 第二档 3-4 条 / 第三档 2-3 条）
+`python scripts/daily.py --resume`
 
-   摘抄铁律（不可协商）：
-   - 必须是原文直接引用，加引号；删节用 […] 标记，只允许删不允许改写
-   - 原文有的话优先用原文的话；必须保留具体数字、专有名词、作者的原始论断措辞
-   - 不得引入原文没有的信息，包括看似合理的背景补充、行业常识、因果推断
-   - 交付前自检：每条摘抄能否在原文里 Ctrl+F 定位到？不能就是幻觉，删掉重写
+补跑被打断的阶段，已完成的会 `⏭ 今日已完成` 跳过。这是「数据是否就绪」的唯一判据。
 
-   新闻：一两句话说清"发生了什么 + 为什么值得注意"，同样以原文措辞为准。
+两个常驻服务会不定期自己退出（已知问题，原因未查明）。流水线里已内置自动拉起，
+但如果日志里看到相关告警，手动补一句即可：
+`schtasks /Run /TN "PMRadar-Chrome"` / `schtasks /Run /TN "PMRadar-WeChatAPI"`
 
-6. 写回数据库（excerpt 存 JSON 数组）：
-   ```python
-   import json, sys; sys.path.insert(0, "scripts")
-   import db
-   conn = db.connect()
-   conn.execute("UPDATE digests SET headline=?, verdict=?, excerpt=? WHERE date=? AND article_id=?",
-                (headline, verdict, json.dumps(quotes, ensure_ascii=False), date, article_id))
-   conn.commit()
-   ```
+## 3. 读候选
 
-7. `python scripts/render.py` 生成 out/YYYY-MM-DD.html 与 .md
+读 `data/shortlist.json`，**以里面的实际条数为准**（当前配额是 20 篇洞见 + 30 条新闻，
+定义在 `config/settings.json` 的 `quota` 段）。
 
-8. `python scripts/learn.py --run` 用昨天的点击收藏更新权重
+> 不要把条数写死在心里。这条 routine 上一版写的是「12 篇 + 20 条」，配额早改成
+> 20+30 了它还在按旧数字办事 —— 数量类的东西一律现读，别记。
+每条带 `id / tier / title / url / source / lane / genre / must_include / paywalled / score`。
 
-9. `python scripts/permissions.py --check` 然后 `--list`
+`must_include` 非空的是直通位（三个必收公众号的当日主文 + aihot 精选），
+它们不参与权重竞争，但仍要过广告与去重。
 
-10. 如果 config/settings.json 里 notion.database_id 非空，用 Notion 连接器把今天的条目同步过去。为空则跳过（不要自作主张建库）。
+## 4. 取正文
 
-11. 确保网页版在运行：后台启动 `python scripts/server.py`，然后告诉用户打开 http://127.0.0.1:8765
+**优先用库里已有的** —— 多数条目 `bodies` 阶段已经抓好，不必重抓。
+缺的再用 `curl -s "https://r.jina.ai/<URL>"`（限 20 RPM，串行），失败退 WebFetch。
 
-汇报给用户时必须包含：
+`paywall_resolution` 以 `summary_only:` 开头的：已经找过开放渠道且没找到 ——
+**不要尝试绕过付费墙、不要找盗版镜像**，直接基于公开摘要写，并标注
+「仅基于公开摘要，未获取全文」。
+
+## 5. 写三段式
+
+每篇洞见：**标题**（中文，英文源括号内保留原标题）+ **值不值得看**（2-3 句，
+「核心观点是什么 + 谁该读」，禁止"本文探讨了"这类空转句式）+ **重要内容摘抄**
+（一档 5-6 条 / 二档 3-4 条 / 三档 2-3 条）。
+
+新闻每条 2-3 句：发生了什么（含原文数字）+ 背景 + 对 AI 产品经理的意义。
+财经/公告类没有直接产品意义时**照实写它是什么**，不要硬凑启示 —— 硬凑就是编。
+
+### 摘抄铁律 + 一个必须用的技巧
+
+摘抄必须是原文直接引用，能在原文里逐字 Ctrl+F 到。删节用 `[…]`，只允许删不允许改；
+不允许方括号补全；正文什么语言就引什么语言；必须保留原文的具体数字与原始论断措辞。
+
+**不要手敲引文。** 手敲全角引号 `“”`、非断行连字符 `‑` 几乎必然对不上。
+正确做法是**按锚点从库里抽子串**：给起止锚点，用 `body.find()` 把中间那段原样取出：
+
+```python
+def extract(body, start, end):
+    i = body.find(start); j = body.find(end, i)
+    return body[i:j+len(end)]      # 取到的必然是原文里的那一串
+```
+
+2026-08-07 那期 60 条摘抄这样做，`excerpt_fabricated` 一次就是 0。
+
+## 6. 写回数据库
+
+```python
+import json, sys; sys.path.insert(0, "scripts")
+import db
+conn = db.connect()
+conn.execute("UPDATE digests SET headline=?, verdict=?, excerpt=? WHERE date=? AND article_id=?",
+             (headline, verdict, json.dumps(quotes, ensure_ascii=False), date, article_id))
+conn.commit()
+```
+
+## 7. 验收（不做等于没写）
+
+`python scripts/qa_digest.py --check-all`
+
+**必须十项全绿。** 尤其 `excerpt_fabricated=0` —— 非 0 就是幻觉，回原文重写。
+`excerpt_too_few` 是提醒不是拦截：原文本身只有三句话时，在概括里写明
+「以下摘抄已覆盖原文全部信息量」即可。
+
+判卷文件（`qa_digest.py` / `qa_length_bias.py` / `learn.py --simulate`）**可以读，
+不要为了通过而改**。发现判据本身写错了可以修，但要说清错在哪、拿什么证据判定的。
+
+## 8. 渲染与收尾
+
+```
+python scripts/render.py
+python scripts/learn.py --run
+python scripts/permissions.py --check
+python scripts/permissions.py --list
+```
+
+网页版确保在跑：`python scripts/server.py`（已在运行会提示端口占用并换端口，不是错误）。
+
+`config/settings.json` 里 `notion.database_id` 非空才同步 Notion；为空跳过，
+**不要自作主张建库**。
+
+## 9. 汇报
+
+必须包含：
+
 - 今日洞见与新闻条数、AI︰非AI 比例
-- permissions.py --list 的结果，即"本次未获取的内容 + 需要你开启什么权限"。绝不因为权限问题默默放弃
-- 网页地址
+- **本次未获取的内容 + 需要用户开启什么权限**（`permissions.py --list` 的输出）——
+  绝不因为权限问题默默放弃
+- 网页地址 http://127.0.0.1:8765
 
-不要在输出里出现 SQL、端点路径、退出码等实现细节。
+不要出现 SQL、端点路径、退出码这类实现细节。
+
+---
+
+## 绝对不要做的
+
+- **不要重新定版**（`daily.py --restage`、或任何会触发 `stage_digest` 重跑的操作）。
+  2026-08-08 这条 routine 就是因为重新定版，把前一天已经写好的 20+30 条摘要整个冲掉，
+  换成了另一批文章。定版是 07:40 那轮的事，你只负责往已定版的条目里填字。
+  如果 `daily.py --resume` 输出里出现 `stage_digest` 真的执行了（而不是 `⏭ 今日已完成`），
+  说明当天还没定版，那是正常的；但**不要主动去清 checkpoint 或加 `--no-resume`**。
+- 不要改写原文摘抄，不要绕过付费墙，不要把 aihot 的二手摘要当原文引用
+- 不要在机器睡眠/锁屏时跑
+- 不要手工往 `published` 表增删
