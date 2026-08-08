@@ -162,7 +162,7 @@ def wake(*, wait_sec: int = 25) -> bool:
     try:
         subprocess.run(["schtasks", "/Run", "/TN", CHROME_TASK],
                        capture_output=True, timeout=20,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                       **_bootstrap.no_window())
     except (OSError, subprocess.TimeoutExpired):
         return False
     for _ in range(wait_sec):

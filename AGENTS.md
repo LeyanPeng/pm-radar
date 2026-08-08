@@ -108,11 +108,24 @@ python scripts/daily.py --resume          # 全流水线（已完成阶段秒过
 python scripts/daily.py --restage         # 回滚今天的定版重选（会丢已写摘要）
 python scripts/qa_digest.py --check-all   # 十项验收，退出码 0 才算过
 python scripts/score.py --explain         # 看今天为什么选了这些
-python scripts/server.py --open           # 网页版 127.0.0.1:8765
+python scripts/server.py                  # 网页版 127.0.0.1:8765
+python scripts/server.py --open           # 顺带打开浏览器 —— 只在手动跑时用
 ```
 
 流水线阶段顺序**有依赖**，不要随手调换（`scripts/daily.py` 的 `STAGES` 有注释说明
 每一处顺序为什么是这样，尤其 `bodies` 必须在 `quality` 之前）。
+
+### 自动运行时不许打扰用户
+
+这套东西每天 07:40 自己跑，用户很可能正在打字。**任何会抢焦点或弹窗的动作，
+在自动路径里都不许出现**：
+
+- 不要 `server.py --open`（会弹浏览器标签页）——自动路径用不带 `--open` 的那条
+- 起子进程一律带 `**_bootstrap.no_window()`（`CREATE_NO_WINDOW` + `SW_HIDE`），
+  否则会闪控制台黑窗
+- 需要浏览器时用 `scripts/cdp.py`，它的标签页是 `Target.createTarget` +
+  `background=true` 开的，不激活不置前；**不要用 `PUT /json/new`**，那个会把
+  整个 Chrome 窗口顶到最前
 
 ---
 

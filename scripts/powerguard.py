@@ -108,7 +108,7 @@ def session_is_locked() -> bool | None:
         out = subprocess.run(
             ["tasklist", "/FI", "IMAGENAME eq LogonUI.exe", "/NH", "/FO", "CSV"],
             capture_output=True, text=True, timeout=20,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            **_bootstrap.no_window(),
         )
         return "logonui.exe" in (out.stdout or "").lower()
     except Exception:
@@ -147,7 +147,7 @@ def display_off_timeout_seconds() -> int | None:
         out = subprocess.run(
             ["powercfg", "/q", "SCHEME_CURRENT", "SUB_VIDEO", "VIDEOIDLE"],
             capture_output=True, text=True, timeout=25,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            **_bootstrap.no_window(),
         )
         text = out.stdout or ""
         on_ac = on_ac_power()

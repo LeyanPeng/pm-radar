@@ -119,7 +119,7 @@ def wake_service(*, wait_sec: int = 25) -> bool:
     try:
         subprocess.run(["schtasks", "/Run", "/TN", SERVICE_TASK],
                        capture_output=True, timeout=20,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                       **_bootstrap.no_window())
     except (OSError, subprocess.TimeoutExpired):
         return False
     for _ in range(wait_sec):
@@ -334,7 +334,7 @@ def full_text_via_reader(url: str, *, timeout: int = 90) -> tuple[str, str, str]
              "--timeout", str(timeout)],
             cwd=READER_DIR, capture_output=True, text=True,
             encoding="utf-8", errors="ignore", timeout=timeout + 60,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            **_bootstrap.no_window())
     except (OSError, subprocess.TimeoutExpired):
         return "", "", "reader_failed"
     try:

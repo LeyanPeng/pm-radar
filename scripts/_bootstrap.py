@@ -26,3 +26,25 @@ for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
     except (AttributeError, ValueError):
         pass
+
+
+def no_window() -> dict:
+    """subprocess 的「别弹窗」参数。非 Windows 上返回空 dict。
+
+    这些脚本每天 07:40 自动跑，用户很可能正在打字。任何一个子进程弹出控制台
+    黑窗都是打扰，而且是那种一闪而过、抓不到、只能反复被烦的打扰。
+
+    两层都要给，缺一层在某些场景仍会闪：
+      * `CREATE_NO_WINDOW` —— 不给子进程分配控制台
+      * `STARTF_USESHOWWINDOW + SW_HIDE` —— 子进程若自己建窗口，也隐藏掉
+
+    只对直接子进程生效；孙进程自己 CreateProcess 时不继承这个标志，
+    所以调用链长的（比如 uv → python → …）仍可能有漏网，那种要在对方那边解决。
+    """
+    if os.name != "nt":
+        return {}
+    import subprocess
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = 0                      # SW_HIDE
+    return {"creationflags": subprocess.CREATE_NO_WINDOW, "startupinfo": si}

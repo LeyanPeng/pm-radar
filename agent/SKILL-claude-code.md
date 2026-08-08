@@ -222,13 +222,17 @@ python scripts/render.py            # 生成 out/YYYY-MM-DD.html 和 .md
 python scripts/permissions.py --check
 ```
 
-然后确保网页版在跑，并打开它：
+然后确保网页版在跑（**不要加 `--open`**）：
 
 ```bash
-python scripts/server.py --open
+python scripts/server.py
 ```
 
 （若已在运行会提示端口占用并自动换端口，这不是错误。）
+
+`--open` 会弹出浏览器标签页。这套流程每天自动跑，用户很可能正在做别的事，
+弹窗就是打扰 —— 把地址写进汇报里让用户自己点，不要替他打开。
+手动调试时想开就加，自动路径里不许有。
 
 ### 6. 汇报
 

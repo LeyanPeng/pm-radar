@@ -38,7 +38,7 @@ WEB_ACCESS_RISK = (
 def _run(cmd, timeout=40):
     try:
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                              **_bootstrap.no_window())
     except Exception:
         return None
 

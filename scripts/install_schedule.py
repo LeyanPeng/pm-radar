@@ -189,7 +189,7 @@ def _user() -> str:
 
 def _run(cmd: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, capture_output=True, text=True, timeout=90,
-                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                          **_bootstrap.no_window())
 
 
 def _register(name: str, desc: str, triggers: str, args: str,
