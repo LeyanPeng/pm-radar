@@ -669,6 +669,55 @@ def sync(conn, *, days: int = 2, accounts=ACCOUNTS, verbose: bool = False) -> di
                 subs=sub["total"])
 
 
+# ---------------------------------------------------------------------------
+# 通道诊断：把 2026-08-08 那轮实测固化下来，别再重新试一遍
+# ---------------------------------------------------------------------------
+
+# 每一条都实测过。结论写在这里，是为了让下一个人（或下一个 agent）不必重蹈：
+# 「找一个不用登录就能知道某公众号今天发了什么的渠道」这件事，目前无解。
+CHANNELS = [
+    ("公众平台 appmsg", "需公众号扫码",
+     "唯一权威来源。当前撞 ret=200013 freq control；searchbiz 正常，只有列表接口被限"),
+    ("公众平台 appmsgpublish", "需公众号扫码",
+     "服务自带轮询器走这条，同一个限频桶，一起被限"),
+    ("freewechat.com", "免登录",
+     "❌ 存档陈旧。卡兹克最新 mid 2647674520，而库里 08-07 那篇是 2647685043，落后上万"),
+    ("搜狗·公众号搜索", "免登录",
+     "❌ 三个号全返回空结果（页面可达，但索引里没有）"),
+    ("搜狗·文章搜索", "免登录",
+     "❌ 只索引到别人提及这些号的文章，最新 2026-03；该号自己的稿子不在索引里"),
+    ("微信读书 wx_search_broker_proxy", "需微信读书扫码",
+     "⭕ 接口可达且返回 200，但无 wr_vid cookie 时回 -2010 用户不存在。"
+     "**不同服务、不同鉴权、不同限频桶** —— 限频若长期不解，这是首选备胎"),
+    ("wechat-article-exporter", "需公众号扫码",
+     "❌ 走的还是公众平台扫码，与 appmsg 同一个桶，解决不了限频"),
+    ("RSSHub /wechat/*", "免登录",
+     "❌ 公共实例 503 / 官方实例 403"),
+    ("aihot 聚合", "免登录",
+     "✅ 一直在用。卡兹克近 14 天 11 篇全部经此入库 —— 对这个号，发现其实不缺"),
+    ("虎嗅/36氪 官网", "免登录",
+     "✅ 内容不缺（近 14 天各 328/231 篇）。缺的只是「公众号选了哪篇」这个编辑信号，"
+     "已用各家自己的榜（虎嗅阅读量 / 36氪热榜）顶替，标注写明是替补"),
+]
+
+
+def diagnose() -> int:
+    ok, msg = health(autostart=False)
+    print(("✅ " if ok else "❌ ") + f"取数服务：{msg}\n")
+    print(f"{'通道':<34}{'门槛':<16}结论")
+    print("-" * 100)
+    for name, gate, note in CHANNELS:
+        print(f"{name:<34}{gate:<16}{note}")
+    print("\n实测时间 2026-08-08。要重测某一条，看 git log 里那次 commit 的做法。")
+    print("\n结论：**不存在免登录、且能拿到当日更新的渠道。** 剩下的路都要一次人工登录：")
+    print("  A) 重扫公众平台二维码 → http://127.0.0.1:5000/admin.html")
+    print("     顺带刷新凭证（约 4 天过期）。若限频是 token 级的，这一下就解了；")
+    print("     若是账号/IP 级的，没用 —— 但成本只有扫一次码，值得先试")
+    print("  B) 在常驻 Chrome 里登录微信读书 → https://weread.qq.com")
+    print("     换一个完全不同的服务和限频桶，会话较持久；代价是要另写一套解析")
+    return 0 if ok else 1
+
+
 def status(conn) -> int:
     ok, msg = health()
     print(("✅ " if ok else "❌ ") + msg)
@@ -724,6 +773,8 @@ def main() -> int:
     ap.add_argument("--sync", action="store_true")
     ap.add_argument("--fill-bodies", action="store_true",
                     help="只跑 C 阶梯补正文，不碰发现（限频时照样能用）")
+    ap.add_argument("--diagnose", action="store_true",
+                    help="列出所有取数通道的实测结论（不发请求）")
     ap.add_argument("--probe")
     ap.add_argument("--days", type=int, default=2)
     ap.add_argument("--limit", type=int, default=12)
@@ -731,6 +782,8 @@ def main() -> int:
     conn = db.connect()
     db.init(conn)
     try:
+        if a.diagnose:
+            return diagnose()
         if a.probe:
             ok, msg = health()
             print(("✅ " if ok else "❌ ") + msg)
