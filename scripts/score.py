@@ -328,7 +328,7 @@ def genre_of(rec: dict) -> tuple[str, str]:
     body = (rec.get("body_text") or "")[:12000]
     blob = f"{title}\n{rec.get('raw_summary', '')}\n{body}".lower()
 
-    for t in lexicon.GENRE_ROUNDUP_TITLE:
+    for t in (*lexicon.GENRE_ROUNDUP_TITLE, *lexicon.GENRE_ROUNDUP_WEEK):
         if t.lower() in title.lower():
             return "news", f"标题含聚合稿标记「{t}」"
     for p in lexicon.GENRE_NEWS_URL:

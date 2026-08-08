@@ -340,13 +340,21 @@ def show(url: str, *, off: bool = False) -> int:
 
 
 def cookies_for(url: str, *, timeout: int = 40) -> list[str]:
-    """这个站在常驻浏览器里都有哪些 cookie 名 —— 用来判断到底登没登上。"""
+    """这个站在常驻浏览器里都有哪些 cookie 名 —— 用来判断到底登没登上。
+
+    **必须走 CDP 的 Storage.getCookies，不能用 document.cookie。**
+    登录态那几个关键 cookie（知乎 `z_c0`、微信读书 `wr_vid`/`wr_skey`）都是
+    HttpOnly，JS 根本读不到 —— 拿 document.cookie 去判断会得出「没登录」的
+    错误结论，而用户明明已经登录了。这个坑我踩过一次，差点让用户白登两遍。
+    """
     ok, _ = health()
     if not ok and not wake():
         return []
+    host = urllib.parse.urlparse(url).hostname or ""
+    root = ".".join(host.split(".")[-2:]) if host.count(".") >= 1 else host
     tab = None
     try:
-        tab = Tab(timeout=timeout)
+        tab = Tab(timeout=timeout)          # 先访问一次，确保该域的 cookie 已加载
         tab.call("Page.enable")
         tab.call("Page.navigate", {"url": url})
         deadline = time.time() + timeout
@@ -355,10 +363,9 @@ def cookies_for(url: str, *, timeout: int = 40) -> list[str]:
                 break
             time.sleep(0.4)
         time.sleep(1.5)
-        raw = tab.evaluate(
-            "document.cookie.split(';').map(s=>s.trim().split('=')[0])"
-            ".filter(Boolean).join(',')") or ""
-        return [x for x in raw.split(",") if x]
+        got = tab.call("Storage.getCookies") or {}
+        return sorted({c["name"] for c in (got.get("cookies") or [])
+                       if root and root in (c.get("domain") or "")})
     except (ConnectionError, RuntimeError, OSError):
         return []
     finally:

@@ -180,6 +180,20 @@ def _run_stage(conn, st: str, date: str, verbose: bool) -> int:
         return conn.execute("SELECT COUNT(*) c FROM articles").fetchone()["c"]
 
     if st == "wechat":
+        # 先跑知乎镜像。微信那条路撞在账号级限频上（拿全新凭证复验过，
+        # 不是 token 级，重新扫码没用），而卡兹克把每篇公众号文章同步到
+        # 知乎专栏、逐日一一对应 —— 免限频、正文一取就有。
+        # 微信直连留着，是因为它仍是唯一权威来源，限频解了自然会接上。
+        try:
+            import zhihu_mirror
+            z = zhihu_mirror.sync(conn, days=3, verbose=verbose)
+            if z["ok"]:
+                print(f"     知乎镜像 窗口内 {z['found']} 篇 · 新入库 "
+                      f"{z['inserted']} · 补正文 {z['bodies']}")
+            else:
+                print(f"     ⚠️ 知乎镜像不可用：{z['msg']}（已记入权限清单）")
+        except Exception as e:                               # noqa: BLE001
+            print(f"     ⚠️ 知乎镜像出错：{e}")
         # 排在 collect 之后、bodies 之前：公众号直连自带正文，
         # 拿到的条目不必再走 bodies 那一轮（长链走 urllib 只会拿回空壳）。
         import wechat_api

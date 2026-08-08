@@ -500,7 +500,8 @@ def _is_roundup(d: dict) -> bool:
     """
     from config import lexicon
     t = (d.get("title") or "").lower()
-    return any(w.lower() in t for w in lexicon.GENRE_ROUNDUP_TITLE)
+    return any(w.lower() in t for w in
+               (*lexicon.GENRE_ROUNDUP_TITLE, *lexicon.GENRE_ROUNDUP_WEEK))
 
 
 def _merge_by_summary(docs: list[dict], comp: dict[int, int], meta: dict) -> int:
