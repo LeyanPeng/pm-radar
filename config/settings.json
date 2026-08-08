@@ -97,21 +97,22 @@
     "shingle_n": 3
   },
   "quota": {
-    "insight_total": 20,
+    "insight_total": 24,
     "insight_tiers": [
-      6,
-      7,
-      7
+      8,
+      8,
+      8
     ],
-    "insight_ai": 10,
-    "insight_biz": 10,
+    "insight_ai": 12,
+    "insight_biz": 12,
     "evergreen_min": 1,
     "evergreen_max": 2,
-    "explore_slots": 3,
-    "news_total": 30,
-    "news_ai": 15,
-    "news_biz": 15,
-    "same_cluster_max": 1
+    "explore_slots": 4,
+    "news_total": 36,
+    "news_ai": 18,
+    "news_biz": 18,
+    "same_cluster_max": 1,
+    "_comment_phase": "初期放量：多给样本让偏好学习跑起来（点赞/收藏/忽略都回流 learn.py）。等 affinity 收敛、learn.py --simulate 稳定之后，可以调回 20+30 甚至更少。候选池页 /pool 列出当日全部候选，是比简报更大的反馈面，缩减简报时不影响学习样本量。"
   },
   "windows": {
     "_comment": "收集窗口：前一日/前三日/前一周 + 长青回溯 10 个月",
