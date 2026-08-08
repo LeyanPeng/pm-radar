@@ -7,8 +7,14 @@ is Sitka (ships with Windows) over Noto Serif SC (installed locally), so the
 editorial look survives being opened as a file:// URL on a plane.
 
 Layout contract
-  左栏 rail   品牌标志 + 页面导航 + 本页目录（板块跳转）+ 搜索
-  右栏 read   内容。**主栏不放任何吸顶元素** —— 阅读区不许被 UI 遮挡。
+  顶栏 topbar  常驻吸顶：品牌标志 + 日期 + 页面导航 + 权限角标 + 搜索
+  左栏 rail    只放「本页目录」（板块跳转）
+  右栏 read    内容。**阅读区里不放吸顶元素** —— 正文不许被 UI 遮挡。
+
+两级导航分开放是有意的：顶栏是「去哪一页」，左栏是「这一页跳到哪一段」。
+挤在同一根柱子里时两者互相稀释，谁都不显眼。
+锚点跳转要留出顶栏高度 —— 所有板块标题都带
+`scroll-margin-top:calc(var(--top) + 16px)`，少了它跳过去标题会被顶栏吃掉。
 
 目录是服务端生成的：`digest_body` 在每个板块标题上写下
 `id / data-nav / data-navlv / data-navn` 四个属性，`_toc()` 扫出来建目录。
@@ -105,112 +111,164 @@ BRAND_SVG = """<svg class="mk" viewBox="0 0 22 22" aria-hidden="true">
 <path d="M12.5 18.5A9 9 0 0 0 3.5 9.5" stroke-width="1.15" opacity=".62"/>
 <path d="M17 18.5A13.5 13.5 0 0 0 3.5 5" stroke-width="1" opacity=".34"/>
 <path d="M3.5 18.5 11.8 7.9" stroke-width="1.15" opacity=".8"/>
-</g><circle cx="11.3" cy="14" r="1.75" fill="var(--acc)"/></svg>"""
+</g><circle cx="11.3" cy="14" r="1.75" fill="var(--c1)"/></svg>"""
+
+# 搜索按钮的图标。用户要求把「搜」字换成 icon —— 手绘，不引图标字体。
+SEARCH_SVG = ('<svg viewBox="0 0 16 16" width="15" height="15" fill="none" '
+              'stroke="currentColor" stroke-width="1.8" aria-hidden="true">'
+              '<circle cx="6.9" cy="6.9" r="4.6"/>'
+              '<path d="M10.4 10.4 14 14" stroke-linecap="round"/></svg>')
 
 
 CSS = """
+/* 拉丁字号按脚本单独放大。汉字在同一 px 下视觉比拉丁大一截，混排时英文看着
+   总是偏小 —— 这不是错觉，是两种字体的 em 占比不同。size-adjust + unicode-range
+   只放大拉丁区段，汉字不受影响。实测本机 Chrome 支持（请求 130% 量到 130%）；
+   万一不支持，@font-face 整条失效、退回原字号，不会坏。 */
+@font-face{font-family:"LatB";src:local("Segoe UI Variable Text"),local("Segoe UI");
+size-adjust:109%;unicode-range:U+0000-024F,U+2000-206F,U+20A0-20CF,U+2190-21FF}
+@font-face{font-family:"LatD";src:local("Sitka Heading");
+size-adjust:105%;unicode-range:U+0000-024F,U+2000-206F,U+20A0-20CF}
+
 :root{
---paper:#faf8f4;--paper2:#f3efe8;--sunk:#efeae0;
-/* --ink3 是 12px 元信息与折叠按钮的颜色，所以它不能只是「好看的浅灰」：
-   量过对比度才定的。#8b857a 在这张纸上只有 3.45:1，12px 正文达不到 AA。 */
---ink:#1a1917;--ink2:#57524a;--ink3:#6f6a61;
+/* 两个主题色，互为冷暖：朱砂（主）＋ 黛青（次）。
+   各配一支「阴影深色」e 做功能色（悬停、按下、边框），一支淡底 w 做底色块。
+   深色主题里 e 反过来是提亮 —— 悬停要的是对比度变大，不是变暗。 */
+--c1:#b0431a;--c1e:#87300f;--c1w:#f7ebe4;
+--c2:#1c5b67;--c2e:#0e3a44;--c2w:#e6eff1;
+--paper:#faf8f4;--paper2:#f4f0e9;--sunk:#eee9df;
+/* --ink3 是 12px 元信息的颜色，不能只挑「好看的浅灰」：量过对比度才定的。
+   #8b857a 在这张纸上只有 3.45:1，12px 正文达不到 AA。 */
+--ink:#1a1917;--ink2:#544f47;--ink3:#6f6a61;
 --rule:#e5e0d6;--rule2:#d2cbbd;
---acc:#b0431a;--accw:rgba(176,67,26,.10);
---teal:#1c5b67;--ok:#2f6b3f;--warn:#8a5a00;
---grain:.05;--shadow:rgba(60,48,32,.07);
---fd:"Sitka Heading","Noto Serif SC",Georgia,"Songti SC",serif;
---fb:"Segoe UI Variable Text","Segoe UI","Noto Sans SC","Microsoft YaHei UI",sans-serif;
---fn:"Sitka Small",Georgia,serif;
---rail:238px;--read:720px;
+--ok:#2f6b3f;--warn:#8a5a00;
+--grain:.05;--shadow:0 1px 2px rgba(60,48,32,.06),0 8px 24px rgba(60,48,32,.07);
+--fd:"LatD","Sitka Heading","Noto Serif SC",Georgia,serif;
+--fb:"LatB","Segoe UI Variable Text","Segoe UI","Noto Sans SC","Microsoft YaHei UI",sans-serif;
+/* 数字统一走无衬线的等宽衬线数字（lining + tabular）。
+   原先用 Sitka Small，它默认是 oldstyle figures —— 3/4/5/7/9 沉到基线以下、
+   6/8 冒头，一串数字上下错开。实测 default 与 oldstyle 宽度完全一致（149.8），
+   与 lining（152.8）不同，确认默认就是老式数字。 */
+--fn:"Segoe UI Variable Small","Segoe UI","Noto Sans SC",sans-serif;
+--rail:242px;--read:730px;--top:56px;
 }
 @media(prefers-color-scheme:dark){:root{
---paper:#131211;--paper2:#191816;--sunk:#201e1b;
---ink:#ece7dd;--ink2:#a8a196;--ink3:#8a8377;
+--c1:#e08551;--c1e:#f3ac80;--c1w:#2b1d15;
+--c2:#6fbecd;--c2e:#9dd9e5;--c2w:#13262b;
+--paper:#131211;--paper2:#1a1917;--sunk:#221f1c;
+--ink:#ece7dd;--ink2:#aaa398;--ink3:#8a8377;
 --rule:#2a2825;--rule2:#3c3833;
---acc:#e07d4d;--accw:rgba(224,125,77,.14);
---teal:#6fbecd;--ok:#7fc08f;--warn:#d9a441;
---grain:.11;--shadow:rgba(0,0,0,.4);
+--ok:#7fc08f;--warn:#d9a441;
+--grain:.11;--shadow:0 1px 2px rgba(0,0,0,.5),0 8px 24px rgba(0,0,0,.45);
 }}
 *{box-sizing:border-box}
 html{scroll-behavior:smooth}
 body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--fb);
-font-size:15.5px;line-height:1.72;-webkit-font-smoothing:antialiased;
-font-feature-settings:"tnum" 0;}
+font-size:16px;line-height:1.75;-webkit-font-smoothing:antialiased;
+text-rendering:optimizeLegibility}
 /* 纸纹。一层 fixed 覆盖，pointer-events:none，不参与命中测试。 */
 body::after{content:"";position:fixed;inset:0;pointer-events:none;z-index:99;
 opacity:var(--grain);background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='150' height='150'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3'/%3E%3C/filter%3E%3Crect width='150' height='150' filter='url(%23n)'/%3E%3C/svg%3E")}
 a{color:inherit;text-decoration:none}
-::selection{background:var(--accw)}
+::selection{background:var(--c1w)}
+
+/* ── 顶栏（常驻） ─────────────────────────────────────────── */
+/* 全局导航搬到顶栏、且一直可见；左栏因此只剩「本页目录」一件事，
+   两级导航各就各位，不再挤在一根柱子里。 */
+.topbar{position:sticky;top:0;z-index:40;height:var(--top);
+background:var(--paper2);border-bottom:1px solid var(--rule2)}
+.tin{max-width:1180px;margin:0 auto;height:100%;padding:0 24px;position:relative;
+display:flex;align-items:center;gap:20px}
+.brand{display:flex;align-items:center;gap:9px;flex:none}
+.mk{width:23px;height:23px;flex:none;color:var(--c2)}
+.wm{font-family:var(--fd);font-size:15.5px;font-weight:700;letter-spacing:.15em;
+text-transform:uppercase;line-height:1}
+.tdate{font-family:var(--fn);font-size:12.5px;color:var(--ink3);flex:none;
+letter-spacing:.03em;font-variant-numeric:lining-nums tabular-nums;
+padding-left:20px;border-left:1px solid var(--rule2)}
+.pages{display:flex;gap:3px;margin-left:auto}
+.pages a{font-size:14px;font-weight:500;color:var(--ink2);padding:6px 13px;
+border-radius:7px;white-space:nowrap;transition:background .14s,color .14s}
+.pages a:hover{background:var(--sunk);color:var(--c1e)}
+.pages a.on{background:var(--c1);color:#fff;font-weight:600}
+/* 深色主题下这些实心色块要翻成深色字，规则统一放在样式表末尾 ——
+   写在这里的话 .chip.mp 后面那条 color:#fff 同优先级、位置更靠后，会把它盖掉。 */
+.tools{display:flex;align-items:center;gap:8px;flex:none}
+
+/* 权限提示：从正文顶部搬进顶栏，收成一枚常驻角标，点开才展开。
+   **不能删** —— 用户定的规矩是「提醒我需要开启的权限，不许默默放弃」，
+   所以它换位置、不换存在。 */
+details.perm{position:relative}
+details.perm>summary{list-style:none;cursor:pointer;font-size:12px;font-weight:600;
+color:var(--warn);border:1px solid var(--warn);border-radius:20px;padding:3px 10px;
+white-space:nowrap}
+details.perm>summary::-webkit-details-marker{display:none}
+details.perm>summary:hover{background:color-mix(in srgb,var(--warn) 12%,transparent)}
+.permpop{position:absolute;right:0;top:calc(100% + 9px);width:340px;z-index:50;
+background:var(--paper);border:1px solid var(--rule2);border-left:3px solid var(--warn);
+border-radius:9px;padding:13px 15px;box-shadow:var(--shadow);font-size:13px;
+line-height:1.62}
+.permpop h4{margin:0 0 7px;font-size:12.5px;color:var(--warn);letter-spacing:.02em}
+.permpop ul{margin:0;padding-left:17px}.permpop li{margin:5px 0}
+
+form.search{display:flex;gap:0;align-items:center}
+form.search input{width:150px;padding:6px 10px;border:1px solid var(--rule2);
+border-right:none;border-radius:7px 0 0 7px;background:var(--paper);color:var(--ink);
+font:inherit;font-size:13px;transition:width .2s,border-color .14s}
+form.search input:focus{outline:none;width:210px;border-color:var(--c2)}
+form.search button{display:flex;align-items:center;justify-content:center;
+width:34px;height:31px;border:1px solid var(--rule2);border-radius:0 7px 7px 0;
+background:var(--sunk);color:var(--ink2);cursor:pointer}
+form.search button:hover{background:var(--c2);border-color:var(--c2);color:#fff}
+form.search:focus-within button{border-color:var(--c2)}
 
 /* ── 骨架 ────────────────────────────────────────────────── */
 .shell{display:grid;grid-template-columns:var(--rail) minmax(0,1fr);
 max-width:1180px;margin:0 auto;gap:0}
-.rail{position:sticky;top:0;align-self:start;height:100vh;overflow-y:auto;
-padding:26px 22px 26px 20px;border-right:1px solid var(--rule);
-background:linear-gradient(to right,var(--paper2),var(--paper));
-scrollbar-width:thin}
+.rail{position:sticky;top:var(--top);align-self:start;
+height:calc(100vh - var(--top));overflow-y:auto;
+padding:26px 20px 30px 24px;border-right:1px solid var(--rule);scrollbar-width:thin}
 .read{padding:30px 34px 90px;max-width:calc(var(--read) + 68px);
 animation:rise .4s ease-out backwards}
 
-/* ── 品牌 ────────────────────────────────────────────────── */
-.brand{display:block;margin-bottom:3px}
-.brand .row{display:flex;align-items:center;gap:8px}
-.mk{width:24px;height:24px;flex:none;color:var(--ink2)}
-.wm{font-family:var(--fd);font-size:14.5px;font-weight:600;letter-spacing:.17em;
-text-transform:uppercase}
-.tag{font-size:10.5px;letter-spacing:.11em;color:var(--ink3);margin:5px 0 0 32px;
-line-height:1.5}
-.rday{font-family:var(--fn);font-size:12px;color:var(--ink3);margin:14px 0 18px 0;
-padding-top:13px;border-top:1px solid var(--rule);letter-spacing:.04em;
-font-variant-numeric:tabular-nums}
+/* ── 本页目录 ─────────────────────────────────────────────── */
+.railh{font-size:11px;font-weight:700;letter-spacing:.18em;color:var(--ink3);
+text-transform:uppercase;margin:0 0 12px;display:flex;align-items:center;gap:8px}
+.railh::after{content:"";flex:1;height:1px;background:var(--rule)}
+.toc{display:flex;flex-direction:column;gap:2px}
+.toc a{position:relative;font-size:14.5px;font-weight:600;color:var(--ink2);
+padding:7px 10px 7px 13px;display:flex;gap:8px;align-items:baseline;line-height:1.35;
+border-left:3px solid var(--rule);border-radius:0 7px 7px 0;
+transition:background .14s,color .14s,border-color .14s}
+.toc a:hover{background:var(--sunk);color:var(--ink);border-left-color:var(--rule2)}
+.toc a.lv2{padding-left:24px;font-size:13.5px;font-weight:500;color:var(--ink3)}
+.toc a.on{background:var(--c1w);color:var(--c1e);border-left-color:var(--c1)}
+.toc a.lv2.on{color:var(--c1e);font-weight:600}
+.toc .tn{margin-left:auto;font-family:var(--fn);font-size:12px;color:var(--ink3);
+font-variant-numeric:lining-nums tabular-nums;font-weight:500}
+.toc a.on .tn{color:var(--c1)}
 
-/* ── 导航 ────────────────────────────────────────────────── */
-.pages{display:flex;flex-direction:column;gap:1px}
-.pages a{font-size:13.5px;color:var(--ink2);padding:5px 9px;border-radius:6px;
-display:flex;justify-content:space-between;align-items:center}
-.pages a:hover{background:var(--sunk);color:var(--ink)}
-.pages a.on{background:var(--accw);color:var(--acc);font-weight:600}
-.railh{font-size:10.5px;letter-spacing:.15em;color:var(--ink3);text-transform:uppercase;
-margin:22px 0 8px;padding-top:14px;border-top:1px solid var(--rule)}
-/* 目录。左侧一条细轨，当前板块用强调色的刻度标出 —— 雷达的量程尺。 */
-.toc{display:flex;flex-direction:column;border-left:1px solid var(--rule);
-margin-left:3px}
-.toc a{position:relative;font-size:13px;color:var(--ink2);padding:4px 8px 4px 13px;
-display:flex;gap:8px;align-items:baseline;line-height:1.4}
-.toc a::before{content:"";position:absolute;left:-1px;top:7px;bottom:7px;width:2px;
-background:transparent;border-radius:2px}
-.toc a:hover{color:var(--ink)}
-.toc a.lv2{padding-left:24px;font-size:12.5px;color:var(--ink3)}
-.toc a.lv2::before{left:-1px}
-.toc a.on{color:var(--acc);font-weight:600}
-.toc a.on::before{background:var(--acc)}
-.toc .tn{margin-left:auto;font-family:var(--fn);font-size:11px;color:var(--ink3);
-font-variant-numeric:tabular-nums}
-.toc a.on .tn{color:var(--acc)}
-form.search{margin-top:22px;padding-top:16px;border-top:1px solid var(--rule);
-display:flex;gap:6px}
-form.search input{flex:1;min-width:0;padding:6px 9px;border:1px solid var(--rule2);
-border-radius:6px;background:var(--paper);color:var(--ink);font:inherit;font-size:12.5px}
-form.search input:focus{outline:none;border-color:var(--acc)}
-form.search button{padding:6px 10px;border:1px solid var(--rule2);border-radius:6px;
-background:var(--sunk);color:var(--ink2);cursor:pointer;font:inherit;font-size:12.5px}
-form.search button:hover{border-color:var(--acc);color:var(--acc)}
-
-/* ── 板块标题 ─────────────────────────────────────────────── */
-h2.sec{font-family:var(--fd);font-size:13px;letter-spacing:.19em;color:var(--ink3);
-text-transform:uppercase;margin:0 0 22px;padding-bottom:9px;font-weight:600;
-border-bottom:1.5px solid var(--ink);scroll-margin-top:20px}
-h2.sec .n{font-family:var(--fn);letter-spacing:.02em;color:var(--ink3);
-text-transform:none;margin-left:8px;font-weight:400}
-.bucket{display:flex;align-items:baseline;gap:11px;margin:40px 0 2px;
-padding-bottom:7px;border-bottom:1px solid var(--rule2);scroll-margin-top:20px}
-.bucket b{font-family:var(--fd);font-size:19px;font-weight:600;letter-spacing:.01em}
-.bucket span{font-size:11.5px;color:var(--ink3);letter-spacing:.03em}
-.bucket .n{margin-left:auto;font-family:var(--fn);font-size:12px;color:var(--ink3);
-font-variant-numeric:tabular-nums}
-.tierhead{display:flex;align-items:baseline;gap:9px;margin:26px 0 2px}
-.tierhead b{font-size:11px;letter-spacing:.13em;color:var(--acc);font-weight:600}
-.tierhead span{font-size:11px;color:var(--ink3)}
+/* ── 板块标题：三级，各自认领一个主题色 ─────────────────────── */
+/* 一级=朱砂实底块，二级=黛青前边框，三级=小号字标签。
+   一眼能分出层级，也就一眼能找到要跳的地方。 */
+h2.sec{font-family:var(--fd);font-size:18px;font-weight:700;letter-spacing:.06em;
+color:var(--c1e);margin:0 0 24px;padding:9px 16px;display:flex;align-items:baseline;
+gap:10px;background:var(--c1w);border-left:5px solid var(--c1);
+border-radius:0 8px 8px 0;scroll-margin-top:calc(var(--top) + 16px)}
+h2.sec .n{margin-left:auto;font-family:var(--fn);font-size:13px;font-weight:600;
+letter-spacing:.02em;color:var(--c1);font-variant-numeric:lining-nums tabular-nums}
+.bucket{display:flex;align-items:baseline;gap:12px;margin:42px 0 4px;
+padding:6px 0 8px 14px;border-left:5px solid var(--c2);
+scroll-margin-top:calc(var(--top) + 16px)}
+.bucket b{font-family:var(--fd);font-size:22px;font-weight:700;letter-spacing:.01em;
+color:var(--c2e)}
+.bucket span{font-size:12px;color:var(--ink3);letter-spacing:.03em}
+.bucket .n{margin-left:auto;font-family:var(--fn);font-size:13px;font-weight:600;
+color:var(--c2);font-variant-numeric:lining-nums tabular-nums}
+.tierhead{display:flex;align-items:center;gap:9px;margin:28px 0 4px}
+.tierhead b{font-size:11.5px;letter-spacing:.14em;color:var(--c1e);font-weight:700;
+background:var(--c1w);padding:2px 9px;border-radius:4px}
+.tierhead span{font-size:11.5px;color:var(--ink3)}
 
 /* ── 长文条目 ─────────────────────────────────────────────── */
 /* 不用卡片。24 个方框会把版面切碎，读起来比内容本身还吵。
@@ -219,30 +277,30 @@ font-variant-numeric:tabular-nums}
 animation:rise .42s ease-out backwards;animation-delay:calc(min(var(--i,0),7) * 34ms)}
 .item:last-child{border-bottom:none}
 .ihead{display:flex;gap:14px}
-.rank{font-family:var(--fn);font-size:13px;color:var(--ink3);flex:none;width:22px;
-text-align:right;padding-top:5px;font-variant-numeric:tabular-nums}
+.rank{font-family:var(--fn);font-size:13.5px;font-weight:600;color:var(--ink3);flex:none;width:22px;
+text-align:right;padding-top:5px;font-variant-numeric:lining-nums tabular-nums}
 .ibody{min-width:0;flex:1}
 .item h3{font-family:var(--fd);margin:0 0 6px;font-size:20.5px;line-height:1.44;
 font-weight:600;letter-spacing:.005em}
-.item h3 a{background-image:linear-gradient(var(--acc),var(--acc));
+.item h3 a{background-image:linear-gradient(var(--c1),var(--c1));
 background-size:0 1.5px;background-repeat:no-repeat;background-position:0 100%;
 transition:background-size .22s}
-.item h3 a:hover{color:var(--acc);background-size:100% 1.5px}
+.item h3 a:hover{color:var(--c1e);background-size:100% 1.5px}
 .meta{font-size:12px;color:var(--ink3);display:flex;gap:7px;flex-wrap:wrap;
 align-items:center;margin-bottom:10px}
 .meta .src{color:var(--ink2)}
-.verdict{margin:0;font-size:15px;line-height:1.78;color:var(--ink)}
+.verdict{margin:0;font-size:16px;line-height:1.82;color:var(--ink)}
 .verdict b,.verdict strong{font-weight:600;
-box-shadow:inset 0 -.42em 0 var(--accw)}
+box-shadow:inset 0 -.42em 0 var(--c1w)}
 
 /* 标签 */
 .chip{font-size:10.5px;letter-spacing:.05em;padding:1.5px 7px;border-radius:3px;
 background:var(--sunk);color:var(--ink2);white-space:nowrap}
-.chip.ai{color:var(--teal);background:transparent;border:1px solid currentColor;
+.chip.ai{color:var(--c2e);background:transparent;border:1px solid currentColor;
 padding:.5px 6px}
 .chip.biz{color:var(--warn);background:transparent;border:1px solid currentColor;
 padding:.5px 6px}
-.chip.mp{background:var(--acc);color:#fff;font-weight:600}
+.chip.mp{background:var(--c1);color:#fff;font-weight:600}
 .chip.ex{background:transparent;border:1px dashed var(--rule2);color:var(--ink3)}
 
 /* ── 精华摘抄（默认收起） ──────────────────────────────────── */
@@ -259,12 +317,12 @@ details.ex summary::before{content:"";width:5px;height:5px;border:solid currentC
 border-width:0 1.4px 1.4px 0;transform:rotate(-45deg) translate(-1px,-1px);
 transition:transform .2s}
 details.ex[open] summary::before{transform:rotate(45deg) translate(-1px,-1px)}
-details.ex summary:hover{border-color:var(--acc);color:var(--acc)}
-details.ex[open] summary{color:var(--acc);border-color:var(--accw);background:var(--accw)}
-details.ex .exn{font-family:var(--fn);font-variant-numeric:tabular-nums}
+details.ex summary:hover{border-color:var(--c2);color:var(--c2e);background:var(--c2w)}
+details.ex[open] summary{color:var(--c2e);border-color:var(--c2);background:var(--c2w)}
+details.ex .exn{font-family:var(--fn);font-variant-numeric:lining-nums tabular-nums}
 .quotes{list-style:none;padding:0;margin:13px 0 2px 2px;border-left:2px solid var(--rule2);
 animation:unfold .26s ease-out}
-.quotes li{margin:0;padding:7px 0 7px 15px;font-size:14.5px;line-height:1.76;
+.quotes li{margin:0;padding:7px 0 7px 15px;font-size:15.5px;line-height:1.8;
 color:var(--ink2)}
 .quotes li::before{content:"「";color:var(--rule2);font-family:var(--fd)}
 .quotes li::after{content:"」";color:var(--rule2);font-family:var(--fd)}
@@ -278,8 +336,8 @@ color:var(--ink2)}
 @media(hover:none){.acts{opacity:1}}
 .acts button{border:1px solid var(--rule);background:transparent;color:var(--ink3);
 border-radius:5px;padding:2.5px 10px;cursor:pointer;font:inherit;font-size:11.5px}
-.acts button:hover{border-color:var(--acc);color:var(--acc)}
-.acts button.on{background:var(--acc);color:#fff;border-color:var(--acc)}
+.acts button:hover{border-color:var(--c1);color:var(--c1e);background:var(--c1w)}
+.acts button.on{background:var(--c1);color:#fff;border-color:var(--c1e)}
 [data-aid].gone{opacity:.3}
 
 /* ── 新闻 ─────────────────────────────────────────────────── */
@@ -290,14 +348,14 @@ ol.news>li{counter-increment:n;display:grid;grid-template-columns:32px minmax(0,
 gap:0 14px;padding:16px 0 15px;border-bottom:1px solid var(--rule)}
 ol.news>li:last-child{border-bottom:none}
 ol.news>li::before{content:counter(n,decimal-leading-zero);font-family:var(--fn);
-font-size:13px;color:var(--ink3);grid-row:1/3;text-align:right;padding-top:4px;
-font-variant-numeric:tabular-nums}
+font-size:13.5px;font-weight:600;color:var(--c2);grid-row:1/3;text-align:right;padding-top:4px;
+font-variant-numeric:lining-nums tabular-nums}
 .ntitle{font-family:var(--fd);font-size:17.5px;font-weight:600;line-height:1.46;
 display:block;margin-bottom:3px}
-.ntitle:hover{color:var(--acc)}
+.ntitle:hover{color:var(--c1e)}
 .nmeta{font-size:11.5px;color:var(--ink3);margin-bottom:6px;display:flex;gap:7px;
 flex-wrap:wrap;align-items:center}
-.nv{font-size:14px;line-height:1.72;color:var(--ink2);margin:0}
+.nv{font-size:15px;line-height:1.76;color:var(--ink2);margin:0}
 ol.news>li>.acts{margin-top:9px}
 /* 搜索 / 收藏夹 / 历史 复用同一个列表，但它们只有标题 */
 ol.news>li.plain{padding:9px 0}
@@ -311,8 +369,8 @@ ol.pool{list-style:none;padding:0;margin:0}
 ol.pool li{display:flex;align-items:center;gap:10px;flex-wrap:wrap;
 padding:7px 0;border-bottom:1px solid var(--rule);font-size:14px}
 ol.pool li a{flex:1 1 320px;min-width:0}
-ol.pool li a:hover{color:var(--acc)}
-ol.pool .sc{font-family:var(--fn);font-variant-numeric:tabular-nums;
+ol.pool li a:hover{color:var(--c1e)}
+ol.pool .sc{font-family:var(--fn);font-variant-numeric:lining-nums tabular-nums;
 color:var(--ink3);font-size:12px;min-width:42px}
 ol.pool .src{color:var(--ink3);font-size:11.5px}
 ol.pool .acts{margin:0;gap:5px}
@@ -332,14 +390,14 @@ table.w{width:100%;border-collapse:collapse;font-size:13.5px;margin:6px 0 18px}
 table.w td,table.w th{padding:6px 9px;border-bottom:1px solid var(--rule);text-align:left}
 table.w th{font-size:11px;letter-spacing:.1em;color:var(--ink3);text-transform:uppercase;
 font-weight:600}
-table.w td{font-variant-numeric:tabular-nums}
-.bar{height:8px;background:var(--acc);border-radius:4px;display:inline-block;
+table.w td{font-variant-numeric:lining-nums tabular-nums}
+.bar{height:8px;background:var(--c2);border-radius:4px;display:inline-block;
 vertical-align:middle;opacity:.75}
 .bar.up{background:var(--ok)}.bar.down{background:var(--warn)}
 .afwrap{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:18px}
 footer{margin-top:56px;padding-top:16px;border-top:1px solid var(--rule);
 color:var(--ink3);font-size:12px;line-height:1.7}
-footer a{color:var(--acc)}
+footer a{color:var(--c1e)}
 code{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:.9em;
 background:var(--sunk);padding:1px 5px;border-radius:4px}
 
@@ -351,26 +409,44 @@ background:var(--sunk);padding:1px 5px;border-radius:4px}
 @keyframes rise{from{transform:translateY(8px)}}
 @keyframes unfold{from{transform:translateY(-5px)}}
 
-/* ── 窄屏：左栏收到顶部，目录折进一个 details ─────────────── */
-.railbtn{display:none}
-@media(max-width:900px){
+/* ── 窄屏 ─────────────────────────────────────────────────── */
+@media(max-width:1000px){
+ :root{--top:auto}
+ .topbar{position:static}
+ .tin{flex-wrap:wrap;gap:10px 14px;padding:12px 18px;height:auto}
+ .tdate{padding-left:0;border-left:none}
+ .pages{order:3;width:100%;margin-left:0;overflow-x:auto;
+  scrollbar-width:none;padding-bottom:2px}
+ .pages::-webkit-scrollbar{display:none}
+ .tools{margin-left:auto}
+ form.search input{width:120px}
+ form.search input:focus{width:150px}
+ /* 窄屏上角标本身不在最右（它左边还有搜索框），弹层再按 right:0 贴着它算，
+    340px 宽会整块甩到屏幕外（实测 left=-175）。改成脱开角标、贴住顶栏两侧。 */
+ details.perm{position:static}
+ .permpop{left:18px;right:18px;width:auto;top:calc(100% - 6px)}
  .shell{grid-template-columns:1fr}
  .rail{position:static;height:auto;border-right:none;
   border-bottom:1px solid var(--rule);padding:16px 18px}
  .read{padding:22px 18px 70px;max-width:none}
- .pages{flex-direction:row;flex-wrap:wrap;gap:4px}
- .pages a{padding:4px 10px;background:var(--sunk)}
- .railh{margin:16px 0 6px;padding-top:12px}
- .toc{max-height:none}
- .item h3{font-size:19px}
- .ntitle{font-size:16.5px}
+ h2.sec,.bucket{scroll-margin-top:12px}
+ .item h3{font-size:19.5px}
+ .bucket b{font-size:20px}
 }
 @media(prefers-reduced-motion:reduce){
  html{scroll-behavior:auto}
  *{animation:none !important;transition:none !important}
 }
+/* ── 深色主题的实心色块 ───────────────────────────────────── */
+/* 必须放在所有组件规则之后：这些选择器与各组件自己的 color 同优先级，
+   靠后才压得住。深色下 --c1 是提亮过的橙，白字压上去只有 2.75:1，
+   底变亮了字就得变暗，不能照抄浅色主题那套。 */
+@media(prefers-color-scheme:dark){
+ .pages a.on,.chip.mp,.acts button.on,form.search button:hover{color:#17120e}
+}
+
 @media print{
- .rail,.acts,form.search{display:none}
+ .rail,.acts,form.search,.topbar{display:none}
  .shell{display:block}.read{padding:0;max-width:none}
  body::after{display:none}
  details.ex[open] summary{display:none}
@@ -488,7 +564,14 @@ def _toc(body: str) -> str:
 # 组件
 # ---------------------------------------------------------------------------
 
-def _perm_block(conn) -> str:
+def _perm_chip(conn) -> str:
+    """权限提示：顶栏上的一枚常驻角标，点开才展开明细。
+
+    以前它是正文顶端一整块横幅，天天顶着简报的第一屏。用户 2026-08-08 要求
+    去掉那块 —— 但「提醒我需要开启的权限，不许因为权限问题默默放弃」是他定的
+    死规矩，所以这里换的是位置，不是存在：角标常驻顶栏，一眼看得见还差几项，
+    想知道细节点一下。Markdown 导出里那一段原样保留，不受影响。
+    """
     rows = conn.execute(
         "SELECT key,title,impact,howto FROM permission_issues WHERE resolved=0"
     ).fetchall()
@@ -498,8 +581,11 @@ def _perm_block(conn) -> str:
         f"<li><b>{esc(r['title'])}</b><br>缺什么：{esc(r['impact'])}"
         f"<br>怎么开：{esc(r['howto'])}</li>" for r in rows
     )
-    return (f'<div class="perm"><h3>⚠️ {len(rows)} 项能力因权限未开启而缺失'
-            f'（不是没有内容，是没权限拿）</h3><ul>{items}</ul></div>')
+    return (f'<details class="perm"><summary title="有内容因为权限没拿到，点开看详情">'
+            f'⚠ {len(rows)} 项权限</summary><div class="permpop">'
+            f'<h4>{len(rows)} 项能力因权限未开启而缺失</h4>'
+            f'<p style="margin:0 0 8px;color:var(--ink3);font-size:12.5px">'
+            f'不是没有内容，是没权限拿。</p><ul>{items}</ul></div></details>')
 
 
 def _chips(r) -> str:
@@ -677,19 +763,22 @@ def page(conn, *, title: str, body: str, date: str, active: str = "today") -> st
         wd = "周" + WEEKDAY[datetime.strptime(date, "%Y-%m-%d").weekday()]
     except ValueError:
         wd = ""
+    toc = _toc(body)
     return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{esc(title)}</title><style>{CSS}</style></head><body>
-<div class="shell">
-<aside class="rail">
-<a class="brand" href="/"><span class="row">{BRAND_SVG}<span class="wm">PM Radar</span></span>
-<span class="tag">面向 AI 产品经理的每日筛选</span></a>
-<div class="rday">{esc(date)} · {wd}</div>
+<header class="topbar"><div class="tin">
+<a class="brand" href="/" title="PM Radar · 面向 AI 产品经理的每日筛选">
+{BRAND_SVG}<span class="wm">PM Radar</span></a>
+<span class="tdate">{esc(date)} · {wd}</span>
 <nav class="pages">{nav}</nav>
-{_toc(body)}
+<div class="tools">{_perm_chip(conn)}
 <form class="search" action="/search" method="get">
-<input name="q" placeholder="搜索全部历史" autocomplete="off"><button>搜</button></form>
-</aside>
+<input name="q" placeholder="搜索全部历史" autocomplete="off" aria-label="搜索全部历史文章">
+<button type="submit" aria-label="搜索" title="搜索">{SEARCH_SVG}</button></form>
+</div></div></header>
+<div class="shell">
+<aside class="rail">{toc or ''}</aside>
 <main class="read">
 {body}
 <footer>PM Radar · 内容第一 · 点击、收藏与展开摘抄都会持续调整推荐权重
@@ -716,11 +805,11 @@ def digest_body(conn, date: str, favs: set[int]) -> str:
             ORDER BY d.position""", (date,)).fetchall()
 
     if not ins and not news:
-        return (_perm_block(conn) +
-                '<p class="empty">今天还没有生成简报。<br>'
+        return ('<p class="empty">今天还没有生成简报。<br>'
                 '抓取与打分由计划任务在 07:40 完成，摘要由 Claude 在 08:00 写。</p>')
 
-    out = [_perm_block(conn)]
+    # 权限提示不再占正文第一屏 —— 它在顶栏的常驻角标里（见 `_perm_chip`）。
+    out: list[str] = []
     if ins:
         out.append(f'<h2 class="sec" {_anchor("sec-insight", "行业洞见", 1, len(ins))}>'
                    f'行业洞见<span class="n">{len(ins)} 篇</span></h2>')
