@@ -53,8 +53,21 @@ description: 每日 08:00 生成 PM Radar 简报：补跑流水线 → 按 setti
 `collect.py` 的补正文查询也把微信 URL 排除在外。
 限频是记在用户**实名注册的账号**上的，代价他承担，不是重试一次能挽回的。
 
-所以：不要试 `wechat_api.py` / `wechat_inbox.py` / `wechat_resolve.py`，
-不要找免登录镜像，不要"就试一次看看"。三个号的来源已经固定（见上一节）。
+`wechat_api.py` / `wechat_inbox.py` / `wechat_resolve.py` **已经删除**，
+`PMRadar-WeChatAPI` 计划任务也已删除（它起来就崩、被"每 15 分钟重试"拉着
+反复弹窗，用户没打开产品也整天被打断）。不要重建、不要找免登录镜像、
+不要"就试一次看看"。三个号的来源已经固定（见上一节）。
+
+### 后台进程的规矩（2026-08-09 立）
+
+用户的原话是「chrome 也经常自己启动，但我不知道是什么内容」。现在：
+
+- **CDP Chrome 没有触发器**，只由 `cdp.wake()` 按需拉起（实测 1.3 秒），
+  流水线跑完由 `daily.py` 调 `cdp.sleep_off()` 关掉。机器上不留常驻浏览器。
+- 关的时候**只发 `Browser.close` 到调试端口**。
+  **绝对不许 `taskkill /IM chrome.exe`** —— 那会杀掉用户自己开着的浏览器。
+- 四个计划任务全部 `Hidden=true`，且**不设失败重试**。
+- 起任何子进程都带 `**_bootstrap.no_window()`，否则会闪控制台黑窗。
 
 ### 长文与新闻的分野（2026-08-09 修，别改回去）
 

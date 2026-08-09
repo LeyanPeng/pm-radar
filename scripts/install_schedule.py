@@ -50,16 +50,13 @@ RESUME_TASK = "PMRadar-Resume"
 SERVER_TASK = "PMRadar-Server"
 WECHAT_TASK = "PMRadar-WeChatAPI"
 
-# 公众号取数服务（tmwgsicp/wechat-download-api）装在仓库外面，因为它有一堆
-# 第三方依赖（fastapi / curl_cffi / …），而 pm-radar 本体是零依赖的硬约束。
-# 两者靠 127.0.0.1:5000 的 HTTP 接口通信，互不污染。
-WECHAT_API_DIR = os.path.join(os.path.expanduser("~"), "tools",
-                              "wechat-download-api")
-WECHAT_API_PY = os.path.join(WECHAT_API_DIR, ".venv", "Scripts", "pythonw.exe")
+# WECHAT_TASK 只剩一个用途：把历史上装过的那个任务删掉。
+# 公众号取数服务（~/tools/wechat-download-api）2026-08-09 起不再注册、不再启动
+# —— 它起来就崩、端口都没占上，却被「失败每 15 分钟重试」拉着反复弹窗，
+# 用户没打开本产品也一直被打断。微信渠道整体停用，见 adapters/http.py。
 
-# 常驻的带调试端口 Chrome。公众号长链（/s?__biz=）的正文只有真实浏览器
-# 拿得到——urllib 无论什么 UA 都只回 17.7KB 空壳，wechat-download-api 的
-# /api/article 会撞「触发微信安全验证」。挂到这个已过验证的会话上才读得到。
+# CDP Chrome。现在服务的是知乎镜像（HttpOnly 的 z_c0 只能走 CDP 读）和
+# m.huxiu.com 板块（静态抓取被拦），跟公众号已经没有关系了。
 #
 # 端口用 9333 不用 9222：本机 Tabbit Browser 占着 9222，且占的不是 DevTools
 # （探 /json/version 回 404），撞上去只会被误判成"CDP 坏了"。
@@ -107,15 +104,16 @@ TASK_XML = """<?xml version="1.0" encoding="UTF-16"?>
     </IdleSettings>
     <AllowStartOnDemand>true</AllowStartOnDemand>
     <Enabled>true</Enabled>
-    <Hidden>false</Hidden>
+    <Hidden>true</Hidden>
     <RunOnlyIfIdle>false</RunOnlyIfIdle>
     <WakeToRun>false</WakeToRun>
     <ExecutionTimeLimit>{limit}</ExecutionTimeLimit>
     <Priority>7</Priority>
-    <RestartOnFailure>
-      <Interval>PT15M</Interval>
-      <Count>3</Count>
-    </RestartOnFailure>
+    <!-- 不设 RestartOnFailure。原来是「失败每 15 分钟重试、最多 3 次」，
+         听起来稳妥，实际是台骚扰机器：微信取数服务起来就崩，于是每 15 分钟
+         被拉起一次、闪一个窗口，用户没打开本产品却整天被打断。
+         这套流水线本来就有更好的补偿机制 —— StartWhenAvailable 会补跑错过的，
+         登录续跑任务会接上断点，都不需要靠盲目重试。 -->
   </Settings>
   <Actions Context="Author">
     <Exec>
@@ -153,25 +151,9 @@ SERVER_TRIGGER = """    <LogonTrigger>
     </LogonTrigger>"""
 
 
-CHROME_TRIGGER = """    <LogonTrigger>
-      <Enabled>true</Enabled>
-      <UserId>{user}</UserId>
-      <Delay>PT3M</Delay>
-      <Repetition>
-        <Interval>PT30M</Interval>
-        <StopAtDurationEnd>false</StopAtDurationEnd>
-      </Repetition>
-    </LogonTrigger>"""
-
-WECHAT_TRIGGER = """    <LogonTrigger>
-      <Enabled>true</Enabled>
-      <UserId>{user}</UserId>
-      <Delay>PT2M</Delay>
-      <Repetition>
-        <Interval>PT30M</Interval>
-        <StopAtDurationEnd>false</StopAtDurationEnd>
-      </Repetition>
-    </LogonTrigger>"""
+# CDP Chrome 没有触发器 —— 它由 `cdp.wake()`（schtasks /Run）按需拉起。
+# 以前挂登录触发器 + 每 30 分钟自愈，结果每次开机都冒出一个用户不认识的
+# 浏览器窗口、还一直挂着。实测按需拉起 1.3 秒起来，磁盘 profile 里的登录态不丢。
 
 
 def _python() -> str:
@@ -192,14 +174,20 @@ def _run(cmd: list[str]) -> subprocess.CompletedProcess:
                           **_bootstrap.no_window())
 
 
-def _register(name: str, desc: str, triggers: str, args: str,
+def _register(name: str, desc: str, triggers: str | None, args: str,
               limit: str = "PT2H", python: str | None = None,
               cwd: str | None = None) -> tuple[bool, str]:
     """`limit` is ExecutionTimeLimit. The web server needs PT0S (no limit) —
-    at PT2H Windows kills it every two hours and the page goes dead."""
+    at PT2H Windows kills it every two hours and the page goes dead.
+
+    `triggers=None` 注册一个**没有触发器**的任务：它不会自己启动，只能由
+    `schtasks /Run` 拉起（`cdp.wake()` 就是这么用的）。CDP Chrome 走这条路，
+    免得每次开机冒出一个用户不认识的浏览器窗口。
+    """
     user = _user()
     xml = TASK_XML.format(
-        desc=sx.escape(desc), triggers=triggers.format(user=sx.escape(user)),
+        desc=sx.escape(desc),
+        triggers="" if triggers is None else triggers.format(user=sx.escape(user)),
         user=sx.escape(user), pythonw=sx.escape(python or _python()),
         args=sx.escape(args), cwd=sx.escape(cwd or ROOT), limit=limit)
     path = os.path.join(ROOT, "data", f"_task_{name}.xml")
@@ -234,21 +222,21 @@ def install() -> int:
         SERVER_TRIGGER, f'"{server}"', limit="PT0S")
     print(f"{'✅' if ok3 else '❌'} {SERVER_TASK} (登录 +1 分钟，常驻) — {m3}")
 
-    if os.path.exists(WECHAT_API_PY):
-        ok4, m4 = _register(
-            WECHAT_TASK,
-            "公众号取数服务 wechat-download-api（127.0.0.1:5000），开机登录后常驻",
-            WECHAT_TRIGGER, '"app.py"', limit="PT0S",
-            python=WECHAT_API_PY, cwd=WECHAT_API_DIR)
-        print(f"{'✅' if ok4 else '❌'} {WECHAT_TASK} (登录 +2 分钟，常驻) — {m4}")
-    else:
-        print(f"·  {WECHAT_TASK} 跳过：{WECHAT_API_DIR} 下没装好虚拟环境")
+    # 公众号取数服务**不再注册**。微信渠道 2026-08-09 已停用，而这个任务留在
+    # 系统里造成了实际骚扰：服务起来就崩、端口 5000 都没占上，任务计划程序按
+    # RestartCount=3 / 每 15 分钟拉一次，每次弹一个窗口 —— 用户根本没打开本产品，
+    # 却整天被它打断。装过的旧任务由 `--uninstall` 或本函数开头的清理删掉。
+    _run(["schtasks", "/Delete", "/TN", WECHAT_TASK, "/F"])
 
     if CHROME_EXE:
         ok5, m5 = _register(
             CHROME_TASK,
-            f"PM Radar 取公众号正文用的常驻 Chrome（CDP {CHROME_PORT}，独立配置目录）",
-            CHROME_TRIGGER,
+            f"PM Radar 用的 CDP Chrome（端口 {CHROME_PORT}，独立配置目录，按需启动）",
+            # **不给触发器**：这个 Chrome 只在流水线真的要用浏览器时才起
+            # （cdp.wake() 走 `schtasks /Run`，无触发器的任务照样能被拉起，
+            # 实测 1.3 秒起来、登录态在磁盘 profile 里不会丢）。
+            # 以前挂的是登录触发器，于是每次开机都冒出一个用户不认识的 Chrome。
+            None,
             # 窗口开在屏幕外：这个 Chrome 是干活用的，不该在用户正打字时
             # 跳到最前面。-32000 是 Windows 上惯用的「挪出可视区」坐标。
             # 标签页那边也已经改成后台创建（见 scripts/cdp.py 的 Target.createTarget
@@ -273,7 +261,8 @@ def install() -> int:
         print("  • 错过的运行在开机可用时自动补跑（StartWhenAvailable=true）")
         print("  • 每次登录 3 分钟后检查一次，已完成阶段不会重跑（断点续跑）")
         print("  • 电池供电不阻止运行（否则你多数早上都拿不到简报）")
-        print("  • 单次最长 2 小时，失败每 15 分钟重试、最多 3 次")
+        print("  • 单次最长 2 小时；失败不自动重试（错过的靠补跑与断点续跑接上）")
+        print("  • 任务全部 Hidden，CDP Chrome 无触发器、只在流水线要用时按需拉起")
     else:
         conn = db.connect()
         db.init(conn)
@@ -299,8 +288,8 @@ def uninstall() -> int:
 
 
 def status() -> int:
-    for name in (DAILY_TASK, RESUME_TASK, SERVER_TASK, WECHAT_TASK,
-                 CHROME_TASK):
+    # 不列 WECHAT_TASK —— 它已经不该存在了，列出来只会让人以为还缺一个。
+    for name in (DAILY_TASK, RESUME_TASK, SERVER_TASK, CHROME_TASK):
         res = _run(["schtasks", "/Query", "/TN", name, "/V", "/FO", "LIST"])
         if res.returncode != 0:
             print(f"❌ {name}: 未注册")

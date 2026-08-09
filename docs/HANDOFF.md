@@ -458,8 +458,34 @@ DeepSeek、Qwen(DashScope 兼容)、Moonshot、智谱、Ollama、LM Studio、vLL
 不是重试一次能挽回的失败。写在文档里挡不住以后某次改动顺手加回一个请求。
 放行只有 `fetch(..., allow_wechat=True)` 一条路，全项目当前零处使用 —— 这是刻意的。
 
-`wechat_api.py` / `wechat_inbox.py` / `wechat_resolve.py` 保留作为**调查记录**
-（里面写着每条替代路径怎么试的、为什么废），但它们已经打不通网络了。
+`wechat_api.py` / `wechat_inbox.py` / `wechat_resolve.py`（合计 1408 行）
+**已于 2026-08-09 删除**。调查结论留在本文档与 `BLOCKED.md`，代码本身没有保留价值 ——
+留着只会让人以为还有路可试。`score.py` 与 `collect.py` 里问它们"今天选了哪篇"的
+分支也一并拿掉了。
+
+### 后台进程：不许有用户不认识的东西在跑
+
+用户 2026-08-09 报告「微信 api 相关的 CMD 还是经常自动跳出，而且是在我没有启动
+该产品的时候；chrome 也经常自己启动」。查出来跟产品代码无关，全是**计划任务**：
+
+| 任务 | 问题 | 处置 |
+|---|---|---|
+| `PMRadar-WeChatAPI` | 登录即启动；服务起来就崩（端口 5000 都没占上），被 `RestartOnFailure` 每 15 分钟拉一次，每次闪一个窗口 | **删除** |
+| `PMRadar-Chrome` | 登录触发 + 每 30 分钟自愈 → 开机就多一个用户不认识的浏览器，且长期挂着 | 去掉触发器，改由 `cdp.wake()` 按需拉起、`cdp.sleep_off()` 用完关掉 |
+| 四个任务 | `Hidden=false`，且都带「失败每 15 分钟重试 ×3」 | 全部 `Hidden=true`，**移除 RestartOnFailure** |
+
+`RestartOnFailure` 是这里最值得记的一条：它听起来稳妥，实际是台骚扰机器 ——
+一个必然失败的任务会被它变成每 15 分钟一次的弹窗。这套流水线本来就有更好的
+补偿机制（`StartWhenAvailable` 补跑错过的、登录续跑接断点），不需要盲目重试。
+
+`install_schedule.py` 已同步：不再注册微信任务（反而会主动删掉历史遗留的那个），
+Chrome 用 `triggers=None` 注册成无触发器任务，XML 模板里 `Hidden=true`、
+`RestartOnFailure` 整段移除。
+
+**关浏览器只能走调试端口发 `Browser.close`**（`cdp.sleep_off()`）。
+绝不能 `taskkill /IM chrome.exe` —— 那会连用户自己的 Chrome 一起杀。
+实测：我们的实例关掉、用户那 8 个进程一个没动；重新 `wake()` 后知乎 `z_c0` 还在
+（登录态存在磁盘 profile 里，不随进程走）。
 
 ## 8. 接手后建议先做的三件事
 

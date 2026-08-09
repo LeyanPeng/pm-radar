@@ -259,6 +259,37 @@ class Tab:
             self._browser.close()
 
 
+def sleep_off() -> bool:
+    """流水线用完就把这个 Chrome 关掉。
+
+    它是干活用的浏览器，不是用户的浏览器。以前挂登录触发器常驻，用户开机就
+    看到一个自己不认识的 Chrome 一直开着（2026-08-09 提出）。现在改成
+    `wake()` 按需拉起、跑完 `sleep_off()` 送走，机器上不留常驻进程。
+
+    登录态在磁盘 profile（`~/.wechat-reader/profiles/default`）里，关掉不丢 ——
+    实测重新 wake() 之后知乎的 z_c0 还在。
+
+    **绝不能用 `taskkill /IM chrome.exe`** —— 那会连用户自己开着的 Chrome
+    一起杀掉。只能顺着调试端口发 `Browser.close`：那个 WebSocket 端点是这个
+    实例独有的，命令只作用在它身上，用户那些窗口碰都碰不到。
+    """
+    if not health()[0]:
+        return True                     # 本来就没在跑
+    try:
+        b = _Browser(timeout=8)
+        try:
+            b.call("Browser.close")
+        finally:
+            b.close()
+    except Exception:                                        # noqa: BLE001
+        return False
+    for _ in range(10):
+        time.sleep(0.5)
+        if not health()[0]:
+            return True
+    return False
+
+
 def fetch(url: str, *, timeout: int = 35, settle: float = 2.5,
           autostart: bool = True) -> tuple[str, str]:
     """(渲染后的 HTML, 状态)。状态原样透出，便于区分「取到了」和「浏览器没开」。

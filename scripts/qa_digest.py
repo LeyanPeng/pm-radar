@@ -306,7 +306,7 @@ def check_fresh_bodies(conn, _date: str) -> tuple[bool, list[str]]:
     out = [f"   {OK if ok else BAD} 前一日新采条目有原文={withb}/{len(core)} "
            f"({rate:.0%}，要求 ≥{FRESH_BODY_FLOOR:.0%})",
            f"   另计（本就无正文可抓）：x.com {len(x)} 条 · 微信长链 {len(wx)} 条"
-           f"（见 wechat_inbox.py --list-cdp）· 快讯 {len(flash)} 条"]
+           f"· 快讯 {len(flash)} 条"]
     if not ok:
         from collections import Counter
         miss = Counter(r["source_key"] for r in core if (r["bl"] or 0) <= BODY_MIN)

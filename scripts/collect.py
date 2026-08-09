@@ -541,33 +541,11 @@ def run(*, only: list[str] | None = None, dry_run: bool = False,
     if cdp_srcs:
         wechat = [s for s in cdp_srcs if s.needs_permission == "wechat_cdp"]
         chrome = [s for s in cdp_srcs if s.needs_permission == "chrome_cdp"]
+        # 微信渠道 2026-08-09 整体停用，这条权限提示随之作废：它不再是
+        # 「需要用户去开」的东西，留着只会天天在简报顶上占一格。
+        # 三个必收号已改道知乎镜像 / m.huxiu.com 板块 / 36氪热榜。
         if wechat:
-            # 2026-08-03 起这条的含义变了：公众号正文本身已经能从公开网页拿到
-            # （mp.weixin.qq.com/s/* 直连 200，见 adapters/html_site.wechat_body），
-            # 库里 42/47 篇有全文。CDP 现在只解决「订阅号列表」这一件事 ——
-            # 发现那些只发公众号、官网和 aihot 都没收录的推文。
-            # 这条只在「公众号取数服务整个不可用」时才有意义。服务在跑的话，
-            # 订阅列表已经由 scripts/wechat_api.py 走公众平台后台接口拿了，
-            # 用不着这条 CDP 老路——它写的「未接入」早就不成立了。
-            try:
-                import wechat_api
-                served = wechat_api.health(autostart=False)[0]
-            except Exception:                                # noqa: BLE001
-                served = False
-            if served:
-                db.clear_permission_issue(conn, "wechat_cdp")
-                wechat = []
-        if wechat:
-            db.record_permission_issue(
-                conn, "wechat_cdp",
-                "公众号「订阅列表」未接入（正文已可取，不影响已发现的文章）",
-                "已收录的公众号文章正文抓取正常；缺的是主动发现能力——"
-                + "、".join(s.extra.get("account", s.name) for s in wechat)
-                + " 如果某天只发公众号、官网和 aihot 都没收录，我们就发现不了它",
-                "先确认取数服务在跑：schtasks /Run /TN PMRadar-WeChatAPI，"
-                "再看 http://127.0.0.1:5000/admin.html 是否还在登录态"
-                "（凭证约 4 天过期）。这条 CDP 老路已被它取代，不必单独开。",
-            )
+            db.clear_permission_issue(conn, "wechat_cdp")
         if chrome:
             # 走到这里说明浏览器**确实**没起来 —— CDP 源本身已经接通了
             # （scripts/cdp.py + PMRadar-Chrome 常驻），不再是"开关是空的"。

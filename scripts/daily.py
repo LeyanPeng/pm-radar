@@ -164,6 +164,17 @@ def run(*, resume: bool = True, skip_guard: bool = False,
         (date,)).fetchone()["c"]
     pend = conn.execute(
         "SELECT COUNT(*) c FROM permission_issues WHERE resolved=0").fetchone()["c"]
+    # 干活用的 Chrome 跑完就送走，不留常驻进程。用户 2026-08-09 反馈
+    # 「chrome 也经常自己启动，但我不知道是什么内容」—— 现在它只在流水线
+    # 需要浏览器的那几分钟里存在，用完即关。只关我们这一个实例（走调试端口
+    # 发 Browser.close），用户自己的 Chrome 碰都不碰。
+    try:
+        import cdp
+        if cdp.sleep_off():
+            print("  已关闭取数用的后台浏览器")
+    except Exception:                                        # noqa: BLE001
+        pass          # 关不掉不影响简报，别为了收尾把整轮标成失败
+
     print(f"\n今日已就绪：洞见 {n_ins} 篇 · 新闻 {n_news} 条"
           f"{f' · {pend} 项权限待开启' if pend else ''}")
     print("摘要与渲染由 Claude 的 08:00 任务完成（读 data/shortlist.json）")
@@ -186,7 +197,7 @@ def _run_stage(conn, st: str, date: str, verbose: bool) -> int:
         #   36氪          → 它自己的热榜（36kr_hot，collect 阶段已抓）
         # 微信公众号那条路**已放弃**：文章列表接口撞账号级限频，
         # 拿全新凭证复验仍被限，免登录替代逐条试过全废
-        # （详见 wechat_api.py --diagnose）。
+        # （调查过程见 docs/HANDOFF.md §7.8；相关模块已于 2026-08-09 删除）。
         n = 0
         try:
             import zhihu_mirror

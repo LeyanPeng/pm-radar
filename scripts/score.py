@@ -787,19 +787,10 @@ def allocate(conn, scored: list[dict], *, verbose: bool = False) -> dict:
                  and s["id"] not in must_ids]
         if not cands:
             continue
-        # 公众号列表读得到时，用它真正选的那一篇；读不到才退回官网当日最高分。
-        # 两者的差别正是用户要的那个「公众号帮助筛选文章」——最高分是我们猜的，
-        # 公众号选的是编辑挑的，能拿到就不该用猜的。
+        # 这里原先会先问一次公众号取数服务「它今天选了哪篇」。微信渠道
+        # 2026-08-09 已停用，那条分支永远走不通，删掉。
+        # 编辑信号改从媒体自家的榜拿 —— 见下面的 has_editorial_signal。
         pick, why = None, ""
-        try:
-            import wechat_api
-            pid, pwhy = wechat_api.get_pick(conn, acct)
-            if pid:
-                hit = [s for s in cands if s["id"] == pid]
-                if hit:
-                    pick, why = hit[0], pwhy or f"{acct} 公众号当日主文"
-        except Exception:                                   # noqa: BLE001
-            pass          # 取数服务不在就当没有编辑信号，绝不因此丢掉这个席位
         if pick is None:
             # 退到媒体自己的榜。仍然是「别人的编辑判断」，只是换了个出处——
             # 比拿我们自己的九维分去猜近得多。
