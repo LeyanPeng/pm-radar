@@ -705,21 +705,25 @@ def backfill_bodies(conn, cfg: dict, http_kw: dict, *, limit: int = 500,
     # 明知拿不到的一律不抓，否则每轮白烧几百次请求（还带重试）：
     #   x.com / twitter  静态层需要登录态，只回外壳
     #   快讯类 URL       原文本身就是一两句话，摘要即全文，不存在"正文"
+    # 明知拿不到的一律不抓（续）：微信域名已整体停用，见 adapters/http.py 的
+    # WECHAT_HOSTS。留着它们只会每轮撞一次硬闸、白记一笔失败。
     where = ("(body_text IS NULL OR LENGTH(body_text) < 400)"
              " AND url_canonical NOT LIKE '%//x.com/%'"
              " AND url_canonical NOT LIKE '%//twitter.com/%'"
              " AND url_canonical NOT LIKE '%/newsflashes/%'"
-             " AND url_canonical NOT LIKE '%/bulletindetail/%'")
+             " AND url_canonical NOT LIKE '%/bulletindetail/%'"
+             " AND url_canonical NOT LIKE '%mp.weixin.qq.com%'")
     if only == "wechat":
-        where += " AND url_canonical LIKE '%mp.weixin.qq.com%'"
-    elif only == "aihot":
+        print("     微信渠道已停用（用户 2026-08-09 决定），--only-kind wechat 不再有效。"
+              "三个必收号走知乎镜像 / m.huxiu.com 板块 / 36氪热榜。")
+        return {"tried": 0, "filled": 0, "empty": 0, "failed": 0,
+                "by_source": Counter(), "reasons": []}
+    if only == "aihot":
         where += " AND source_key LIKE 'aihot%'"
     elif only == "daily":
-        # 流水线用的范围：公众号一律全补（一天几篇，且是精品），
-        # 其余只补前一日更新的。aihot 七天窗口有 1400 条、每天新增 200-300 条，
-        # 全窗口重抓要 30-60 分钟且绝大部分是昨天已经抓过的。
-        where += (" AND (url_canonical LIKE '%mp.weixin.qq.com%'"
-                  " OR published_at >= datetime('now','-2 days'))")
+        # 流水线用的范围：只补前一日更新的。aihot 七天窗口有 1400 条、
+        # 每天新增 200-300 条，全窗口重抓要 30-60 分钟且绝大部分是昨天抓过的。
+        where += " AND published_at >= datetime('now','-2 days')"
     rows = conn.execute(
         f"""SELECT id, url_canonical, source, source_key FROM articles
              WHERE {where}
@@ -729,32 +733,18 @@ def backfill_bodies(conn, cfg: dict, http_kw: dict, *, limit: int = 500,
                       published_at DESC
              LIMIT ?""", (limit,)).fetchall()
 
-    stat = {"tried": 0, "filled": 0, "empty": 0, "wechat_walled": 0, "failed": 0,
+    stat = {"tried": 0, "filled": 0, "empty": 0, "failed": 0,
             "by_source": Counter(), "reasons": []}
     touched = []
-    from adapters.html_site import wechat_wall
-    wechat_blocked = 0
+    # 微信的限频重试逻辑（2500ms 间隔、撞墙即跳过整轮）连同 wechat_wall 判据
+    # 一起撤了 —— 域名已在 adapters/http.py 停用，那套机制没有触发条件了。
     for r in rows:
         u = r["url_canonical"] or ""
-        is_wx = "mp.weixin.qq.com" in u
-        # 撞过墙就别再打微信了：实测被拦之后同一轮里后续每一篇都会被拦，
-        # 继续抓只是白烧配额、还把这些篇目记成"没正文"。留到下一轮再试。
-        if is_wx and wechat_blocked:
-            stat["wechat_walled"] += 1
-            continue
         stat["tried"] += 1
-        kw = dict(http_kw)
-        if is_wx:
-            kw["polite_delay_ms"] = 2500
-        res = fetch(u, accept="text/html,*/*", **kw)
+        res = fetch(u, accept="text/html,*/*", **http_kw)
         if not res.ok:
             stat["failed"] += 1
             stat["reasons"].append((u, f"抓取失败 {res.error or res.status}"))
-            continue
-        if is_wx and wechat_wall(getattr(res, "url", "") or "", res.text):
-            wechat_blocked += 1
-            stat["wechat_walled"] += 1
-            stat["reasons"].append((u, "微信验证墙（限流，非封禁）—— 本轮剩余公众号跳过，留待下轮"))
             continue
         body, summary, pub = extract_body(res.text, u)
         if len(body) < 400:
@@ -778,9 +768,6 @@ def backfill_bodies(conn, cfg: dict, http_kw: dict, *, limit: int = 500,
         import textquality
         n = textquality.run(conn, only_unscored=True, verbose=False)
         stat["rescored"] = n
-    if stat["wechat_walled"]:
-        print(f"     ⚠️ 公众号被微信验证墙拦下 {stat['wechat_walled']} 篇"
-              f"（限流，非封禁；下轮会重试，不算作没正文）")
     return stat
 
 

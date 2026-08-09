@@ -198,16 +198,30 @@ border-radius:7px;white-space:nowrap;transition:background .14s,color .14s}
 /* 权限提示：从正文顶部搬进顶栏，收成一枚常驻角标，点开才展开。
    **不能删** —— 用户定的规矩是「提醒我需要开启的权限，不许默默放弃」，
    所以它换位置、不换存在。 */
-details.perm{position:relative}
-details.perm>summary{list-style:none;cursor:pointer;font-size:12px;font-weight:600;
+.perm{position:relative}
+.perm>.permtag{display:block;cursor:default;font-size:12px;font-weight:600;
 color:var(--warn);border:1px solid var(--warn);border-radius:20px;padding:3px 10px;
 white-space:nowrap}
-details.perm>summary::-webkit-details-marker{display:none}
-details.perm>summary:hover{background:color-mix(in srgb,var(--warn) 12%,transparent)}
-.permpop{position:absolute;right:0;top:calc(100% + 9px);width:340px;z-index:50;
-background:var(--paper);border:1px solid var(--rule2);border-left:3px solid var(--warn);
-border-radius:9px;padding:13px 15px;box-shadow:var(--shadow);font-size:13px;
-line-height:1.62}
+.perm:hover>.permtag,.perm:focus-within>.permtag{
+background:color-mix(in srgb,var(--warn) 12%,transparent)}
+/* 悬停即展开、移开即收起（用户 2026-08-09 要求）。
+   用 :hover/:focus-within 而不是 <details>，因为 details 只认点击。
+
+   收起用 display:none，**不用 opacity 过渡**。理由和入场动画那条一样：
+   transition 一旦没推进（页面未合成、动画被暂停），元素就永久停在
+   opacity:0 —— 面板"显示"了却什么都看不见，移开后又卡在 visible。
+   本地实测两种症状都复现过。display 切换不依赖任何帧推进。
+   展开用 keyframes 补一个位移，动画卡住最多是不位移，看得见就行。
+
+   padding-top 是**悬停桥**：它把角标到面板之间那 9px 空隙纳入命中区，
+   不然指针往下走的半路上 hover 就断了，面板会在够到之前消失。 */
+.permpop{display:none;position:absolute;right:0;top:100%;padding-top:9px;
+width:340px;z-index:50}
+.perm:hover>.permpop,.perm:focus-within>.permpop{
+display:block;animation:unfold .16s ease-out}
+.permin{background:var(--paper);border:1px solid var(--rule2);
+border-left:3px solid var(--warn);border-radius:9px;padding:13px 15px;
+box-shadow:var(--shadow);font-size:13px;line-height:1.62}
 .permpop h4{margin:0 0 7px;font-size:12.5px;color:var(--warn);letter-spacing:.02em}
 .permpop ul{margin:0;padding-left:17px}.permpop li{margin:5px 0}
 
@@ -423,8 +437,8 @@ background:var(--sunk);padding:1px 5px;border-radius:4px}
  form.search input:focus{width:150px}
  /* 窄屏上角标本身不在最右（它左边还有搜索框），弹层再按 right:0 贴着它算，
     340px 宽会整块甩到屏幕外（实测 left=-175）。改成脱开角标、贴住顶栏两侧。 */
- details.perm{position:static}
- .permpop{left:18px;right:18px;width:auto;top:calc(100% - 6px)}
+ .perm{position:static}
+ .permpop{left:18px;right:18px;width:auto;top:100%}
  .shell{grid-template-columns:1fr}
  .rail{position:static;height:auto;border-right:none;
   border-bottom:1px solid var(--rule);padding:16px 18px}
@@ -581,11 +595,13 @@ def _perm_chip(conn) -> str:
         f"<li><b>{esc(r['title'])}</b><br>缺什么：{esc(r['impact'])}"
         f"<br>怎么开：{esc(r['howto'])}</li>" for r in rows
     )
-    return (f'<details class="perm"><summary title="有内容因为权限没拿到，点开看详情">'
-            f'⚠ {len(rows)} 项权限</summary><div class="permpop">'
+    return (f'<div class="perm" tabindex="0" role="group" '
+            f'aria-label="{len(rows)} 项能力因权限未开启而缺失">'
+            f'<span class="permtag">⚠ {len(rows)} 项权限</span>'
+            f'<div class="permpop"><div class="permin">'
             f'<h4>{len(rows)} 项能力因权限未开启而缺失</h4>'
             f'<p style="margin:0 0 8px;color:var(--ink3);font-size:12.5px">'
-            f'不是没有内容，是没权限拿。</p><ul>{items}</ul></div></details>')
+            f'不是没有内容，是没权限拿。</p><ul>{items}</ul></div></div></div>')
 
 
 def _chips(r) -> str:

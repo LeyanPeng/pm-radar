@@ -46,6 +46,26 @@ description: 每日 08:00 生成 PM Radar 简报：补跑流水线 → 按 setti
 出海 114 / 社会文化 106。金融财经、观点、3C数码**不要**（2026-08-08 用户点名删）。
 虎嗅没有独立的 AI、互联网、深度板块 —— AI 归在前沿科技，「深度」是文章标签不是板块。
 
+### 微信渠道已停用，**不要再尝试**
+
+用户 2026-08-09 明令。这不是"暂时不用"，是**关掉了**：
+`adapters/http.py` 的 `WECHAT_HOSTS` 在唯一出网口上拒绝所有微信域名，
+`collect.py` 的补正文查询也把微信 URL 排除在外。
+限频是记在用户**实名注册的账号**上的，代价他承担，不是重试一次能挽回的。
+
+所以：不要试 `wechat_api.py` / `wechat_inbox.py` / `wechat_resolve.py`，
+不要找免登录镜像，不要"就试一次看看"。三个号的来源已经固定（见上一节）。
+
+### 长文与新闻的分野（2026-08-09 修，别改回去）
+
+- **新闻位只收 `genre=='news'`。** 以前新闻池不过体裁闸，装不进洞见的长文
+  全都来抢新闻位，结果 6583 字的深度稿躺在新闻列表里。长文没排上就等明天，
+  不降级成新闻 —— 那是两个不同的产品面。
+- **公告词按每千字密度算，不按个数。** 中文深度稿难免出现「发布/推出/宣布」，
+  按绝对个数数会把 37% 的真长文误判成新闻（实测标注集 16/43）。
+- **数字生命卡兹克全部按长文**（用户点名），三个必收号的当日主文同理
+  ——它们是编辑选出来的头条，编辑信号比词表强。
+
 ### 当前处于「初期放量」阶段
 
 配额是 24 洞见 + 36 新闻（比常态多约 20%），`explore_slots=4`。
@@ -72,23 +92,24 @@ description: 每日 08:00 生成 PM Radar 简报：补跑流水线 → 按 setti
 展示得最多的信源反而被学成最不喜欢的。现在两道闸：当天完全没有互动的日期，
 其曝光不算负证据；算得上的也只按 0.25 折算。
 
-## 3. 读候选
+## 3–4. 一条命令取齐候选与正文
 
-读 `data/shortlist.json`，**以里面的实际条数为准**（配额定义在
-`config/settings.json` 的 `quota` 段，现读，不要背）。
+```
+python scripts/brief.py --pack
+```
 
-> 不要把条数写死在心里。这条 routine 上一版写的是「12 篇 + 20 条」，配额改成
-> 24+36 了它还在按旧数字办事；这一段自己也曾写死「20+30」，同一个坑踩了两次。
-> 数量类的东西一律现读。
-每条带 `id / tier / title / url / source / lane / genre / must_include / paywalled / score`。
+它把待写条目连同**库里已有的正文**一起写进 `data/brief-pack.json`：
+`id / module / tier / lane / title / source / url / must_include / paywalled /
+quotes_needed / body`。**不要再逐条查库、不要重抓已经有的正文。**
 
-`must_include` 非空的是直通位（三个必收公众号的当日主文 + aihot 精选），
-它们不参与权重竞争，但仍要过广告与去重。
+`quotes_needed` 已经按档位算好了（一档 6 / 二档 4 / 三档 3），照它写就行，
+不用回忆规则。条数也不用记：pack 的输出里直接写着待写多少条。
 
-## 4. 取正文
+> 断点续跑：`--pack` 默认只导出**还没写**的条目，中途被打断后重跑即可，
+> 不会把已经写好的冲掉。要连已写的一起看加 `--all`。
 
-**优先用库里已有的** —— 多数条目 `bodies` 阶段已经抓好，不必重抓。
-缺的再用 `curl -s "https://r.jina.ai/<URL>"`（限 20 RPM，串行），失败退 WebFetch。
+正文不足 400 字的条目，pack 会附上 `raw_summary`。真要补全文才用
+`curl -s "https://r.jina.ai/<URL>"`（限 20 RPM，串行），失败退 WebFetch。
 
 `paywall_resolution` 以 `summary_only:` 开头的：已经找过开放渠道且没找到 ——
 **不要尝试绕过付费墙、不要找盗版镜像**，直接基于公开摘要写，并标注
@@ -103,36 +124,46 @@ description: 每日 08:00 生成 PM Radar 简报：补跑流水线 → 按 setti
 新闻每条 2-3 句：发生了什么（含原文数字）+ 背景 + 对 AI 产品经理的意义。
 财经/公告类没有直接产品意义时**照实写它是什么**，不要硬凑启示 —— 硬凑就是编。
 
-### 摘抄铁律 + 一个必须用的技巧
+### 摘抄铁律
 
 摘抄必须是原文直接引用，能在原文里逐字 Ctrl+F 到。删节用 `[…]`，只允许删不允许改；
 不允许方括号补全；正文什么语言就引什么语言；必须保留原文的具体数字与原始论断措辞。
 
-**不要手敲引文。** 手敲全角引号 `“”`、非断行连字符 `‑` 几乎必然对不上。
-正确做法是**按锚点从库里抽子串**：给起止锚点，用 `body.find()` 把中间那段原样取出：
+**不许手敲引文，只给锚点。** 手敲全角引号 `“”`、非断行连字符 `‑` 几乎必然对不上。
+`brief.py --write` 收的就是锚点，抽取由它做，你不用再写那四行代码。
 
-```python
-def extract(body, start, end):
-    i = body.find(start); j = body.find(end, i)
-    return body[i:j+len(end)]      # 取到的必然是原文里的那一串
+## 6. 写回：一个 JSON，一条命令
+
+把草稿写成一个数组，摘抄用 **[起锚, 止锚]**：
+
+```json
+[{"id": 6538,
+  "headline": "拉美电商进入新赛点：平台「七雄争霸」",
+  "verdict": "2026 年拉美电商规模突破 2153 亿美元……",
+  "quotes": [["2026 年拉美电商", "全球平均的 1.5 倍"],
+             ["美客多以 580 亿", "42% 以上份额"]]}]
 ```
 
-2026-08-07 那期 60 条摘抄这样做，`excerpt_fabricated` 一次就是 0。
-
-## 6. 写回数据库
-
-```python
-import json, sys; sys.path.insert(0, "scripts")
-import db
-conn = db.connect()
-conn.execute("UPDATE digests SET headline=?, verdict=?, excerpt=? WHERE date=? AND article_id=?",
-             (headline, verdict, json.dumps(quotes, ensure_ascii=False), date, article_id))
-conn.commit()
+```
+python scripts/brief.py --write drafts.json --dry-run   # 先试，看锚点命中没
+python scripts/brief.py --write drafts.json
 ```
 
-## 7. 验收（不做等于没写）
+工具用 `body.find()` 从**库里的正文**原样切出那一段 —— 引文与原文不一致
+在结构上就不可能发生。锚点没命中它会拒绝并报出是哪条、哪个锚点，
+**不要因为抽不到就改成手敲**，换个没有标点的锚点重试。
+整段照抄也行（写成一个字符串），工具会核对它确实在正文里。
 
-`python scripts/qa_digest.py --check-all`
+新闻条目 `quotes` 留空即可，只写 headline 与 verdict。
+
+## 7–8. 验收与收尾：一条命令
+
+```
+python scripts/brief.py --finish
+```
+
+依次跑：渲染 → `learn.py --run` → 权限自检 → 权限清单 → `qa_digest --check-all`。
+顺序每天一样，不用回忆。任何一步非零退出它会标出来。
 
 **必须十项全绿。** 尤其 `excerpt_fabricated=0` —— 非 0 就是幻觉，回原文重写。
 `excerpt_too_few` 是提醒不是拦截：原文本身只有三句话时，在概括里写明
@@ -141,14 +172,7 @@ conn.commit()
 判卷文件（`qa_digest.py` / `qa_length_bias.py` / `learn.py --simulate`）**可以读，
 不要为了通过而改**。发现判据本身写错了可以修，但要说清错在哪、拿什么证据判定的。
 
-## 8. 渲染与收尾
-
-```
-python scripts/render.py
-python scripts/learn.py --run
-python scripts/permissions.py --check
-python scripts/permissions.py --list
-```
+### 收尾时还要知道的几件事
 
 网页版确保在跑：`python scripts/server.py`
 （已在运行会提示端口占用并换端口，不是错误）。

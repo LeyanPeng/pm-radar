@@ -9,3 +9,4 @@ __pycache__/
 *.pyc
 
 data/notion_payload.json
+data/brief-pack.json

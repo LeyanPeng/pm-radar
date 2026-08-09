@@ -316,18 +316,48 @@ def has_editorial_signal(acct: str, rec: dict) -> bool:
     return False
 
 
-def genre_of(rec: dict) -> tuple[str, str]:
-    """essay (深度长文) or news (只报事实)? Decided by content, never by length.
+# 只写长文的号：它们的每一篇都按长文处理，不再过体裁闸。
+# 数字生命卡兹克是用户 2026-08-09 点名的 ——「全部文章都应该在长文」。
+# 这不是走后门：这几个号确实不发快讯，一篇都没有，闸门对它们只会误伤。
+GENRE_ESSAY_ONLY = ("数字生命卡兹克",)
 
-    《氪星晚报》is 2061 words and was sitting in 洞见 tier 2; Product Coalition's
-    hour-long podcast discussion was filed as a one-line news item. Word count
-    cannot tell those apart — whether the author is *arguing* can.
+# 体裁闸的三条线，都是量出来定的，别拍脑袋改。样本见 §「标定」注释。
+GENRE_MIN_CHARS = 600      # 正例正文长度 10 分位 920，取 600 留足余量
+GENRE_LONG_CHARS = 1500    # 正例中位 1975
+GENRE_NEWS_RATE = 2.5      # 每千字公告词。正例 90 分位 1.49，负例中位 3.02
+
+
+def genre_of(rec: dict) -> tuple[str, str]:
+    """essay (深度长文) or news (只报事实)?
+
+    判据是「作者在论证，还是在报事实」。长度**本身**不是判据，但长度是
+    分母 —— 这是 2026-08-09 修的那个坑：
+
+      原规则 `if news_hits >= 2: return news` 数的是公告词的**绝对个数**，
+      不除以篇幅。中文深度稿几乎不可能通篇不出现「发布/推出/宣布」，于是
+      6583 字的《高温火热的行业里，空调是最不赚钱的那个》因为散落 4 个公告词
+      被判成新闻，6512 字的《被黄色烂梗吞噬的10后小学生》同理。
+      实测标注集（卡兹克 + 虎嗅板块头条 43 条为正例）里，**37% 被误判成 news**。
+
+      原始计数根本不可分：正例 news_hits 90 分位 = 3，负例 90 分位 = 2，
+      两个分布几乎完全重叠。换成**每千字密度**立刻分开：
+          正例 nrate 中位 0.46 / 90 分位 1.49
+          负例 nrate 中位 3.02 / 90 分位 8.81
+      阈值 2.5 落在两者之间，保住 ~95% 的正例。
+
+    原来那句「never by length」是过度矫正。它针对的是《氪星晚报》2061 词却是
+    聚合稿 —— 但聚合稿有标题标记、快讯有 URL 特征，前两条硬闸已经拦住了。
+    过了硬闸之后，篇幅就是**合法证据**：通稿不会写到 1500 字。
+    （注意这与 qa_length_bias 管的是两件事：那条护栏管的是**质量分**不许随字数
+    水涨船高，这里判的是**体裁**。两者不冲突。）
     """
     title = " ".join((rec.get("title") or "").split())
     url = (rec.get("url_canonical") or rec.get("url") or "").lower()
     body = (rec.get("body_text") or "")[:12000]
     blob = f"{title}\n{rec.get('raw_summary', '')}\n{body}".lower()
+    n_body = len(rec.get("body_text") or "")
 
+    # ① 硬闸：聚合稿与快讯，不看别的
     for t in (*lexicon.GENRE_ROUNDUP_TITLE, *lexicon.GENRE_ROUNDUP_WEEK):
         if t.lower() in title.lower():
             return "news", f"标题含聚合稿标记「{t}」"
@@ -335,22 +365,41 @@ def genre_of(rec: dict) -> tuple[str, str]:
         if re.search(p, url):
             return "news", "快讯型 URL"
 
+    # ② 只写长文的号，直接放行
+    src = rec.get("source") or ""
+    for a in GENRE_ESSAY_ONLY:
+        if a in src:
+            return "essay", f"{a} 是只发长文的号，全部按长文"
+
+    # ③ 短得不可能是长文
+    if n_body < GENRE_MIN_CHARS:
+        return "news", f"正文仅 {n_body} 字（长文下限 {GENRE_MIN_CHARS}）"
+
     buckets = {k: sum(1 for t in v if t.lower() in blob)
                for k, v in lexicon.GENRE_ESSAY_SIGNALS.items()}
     covered = sum(1 for v in buckets.values() if v)
     hits = sum(buckets.values())
     news_hits = sum(1 for t in lexicon.GENRE_NEWS_SIGNALS if t.lower() in blob)
+    kb = max(len(blob) / 1000.0, 0.001)
+    nrate = news_hits / kb
 
-    # Two different kinds of essay signal, or a lot of one kind, means the piece
-    # is reasoning rather than reporting. A launch announcement can quote a CEO
-    # saying "we believe", so one lone stance hit is not enough.
+    # ④ 成规模的论证信号 —— 两种不同类型，或一种但够多
     if covered >= 2 and hits >= 4:
         top = ",".join(f"{k}×{v}" for k, v in buckets.items() if v)
         return "essay", f"论证信号 {top}"
-    if news_hits >= 2:
-        return "news", f"发布/公告句式 ×{news_hits}，无成规模论证信号"
+
+    # ⑤ 公告词**密集**才算通稿。密度不够只说明文里提到了发布，不说明它是通稿。
+    if news_hits >= 3 and nrate >= GENRE_NEWS_RATE:
+        return "news", (f"公告句式密度 {nrate:.1f}/千字（×{news_hits}）"
+                        f"，达通稿线 {GENRE_NEWS_RATE}")
+
+    # ⑥ 过了以上所有闸的长稿，按长文
+    if n_body >= GENRE_LONG_CHARS:
+        return "essay", (f"正文 {n_body} 字且非聚合非快讯，"
+                         f"公告密度仅 {nrate:.1f}/千字")
+
     return ("essay", f"论证信号弱({hits})但也无公告句式，按长文") if hits else \
-           ("news", "既无论证也无明确公告句式，按新闻")
+           ("news", f"正文 {n_body} 字，既无论证也无明确公告句式，按新闻")
 
 
 def biz_topic(rec: dict) -> tuple[bool, str]:
@@ -777,6 +826,25 @@ def allocate(conn, scored: list[dict], *, verbose: bool = False) -> dict:
         pick["has_body"] = True
         must.append(pick)
         must_ids.add(pick["id"])
+    # 三个固定号的当日主文，体裁一律按长文算。
+    #
+    # 用户 2026-08-08 定的口径就是「这三个来源的主文固定纳入**长文**」——
+    # 板块头条是虎嗅编辑自己排的头条、36氪热榜是它自家榜首，编辑信号比我们的
+    # 词表判据强。而 `must_wechat` 那一步要求 genre=='essay'，判成 news 就会
+    # 从长文位掉进新闻位，等于把用户指定的必入长文源架空。
+    # 实测虎嗅板块头条有 8 条卡在这里（正文 878–1281 字、论证词稀疏）。
+    #
+    # 只提升**过了硬闸**的：聚合稿和快讯 URL 仍然按新闻，那两条不放行。
+    # 影响面每天最多三篇（一号一篇），且仍要过广告、去重、题材闸。
+    for s in must:
+        if not s.get("must_account") or s["genre"] == "essay":
+            continue
+        if "聚合稿标记" in s["genre_reason"] or "快讯型 URL" in s["genre_reason"]:
+            continue
+        s["genre"] = "essay"
+        s["genre_reason"] = (f"{s['must_account']} 固定长文源的当日主文"
+                             f"（原判：{s['genre_reason']}）")
+
     # 直通不是无限量。aihot 精选池是 7 天窗口、首轮可能积压近百条，一天塞不下；
     # 没进的留在 status='scored'，次日仍算「新增」，直到进过一次为止。
     must.sort(key=lambda s: (0 if s.get("must_account") else 1,
@@ -890,8 +958,15 @@ def allocate(conn, scored: list[dict], *, verbose: bool = False) -> dict:
     forced = (_fill([s for s in forced_all if s["lane"] == "ai"], q["news_ai"])
               + _fill([s for s in forced_all if s["lane"] != "ai"], q["news_biz"]))
     used |= {s["id"] for s in forced}
-    news_ai = [s for s in fresh if s["lane"] == "ai" and s["id"] not in used]
-    news_biz = [s for s in fresh if s["lane"] == "biz" and s["id"] not in used]
+    # **新闻位只收 genre=='news'。** 洞见那边一直有体裁闸，新闻这边一条都没有，
+    # 于是装不进 24 个洞见名额的长文全都有资格来抢新闻位 —— 而深度稿分本来就高，
+    # 抢得过快讯。2026-08-08 的结果就是 6583 字的《空调是最不赚钱的那个》、
+    # 6512 字的《被黄色烂梗吞噬的10后小学生》躺在新闻列表里。
+    # 长文没排上就等明天，不该降级成新闻：那是两个不同的产品面。
+    news_ai = [s for s in fresh if s["lane"] == "ai" and s["id"] not in used
+               and s["genre"] == "news"]
+    news_biz = [s for s in fresh if s["lane"] == "biz" and s["id"] not in used
+                and s["genre"] == "news"]
     f_ai = sum(1 for s in forced if s["lane"] == "ai")
     f_biz = len(forced) - f_ai
     n_ai = mmr_select(news_ai, max(0, q["news_ai"] - f_ai), "news", lam)
