@@ -488,11 +488,27 @@ background:var(--sunk);padding:1px 5px;border-radius:4px}
  .permpop{left:18px;right:18px;width:auto;top:100%}
  .shell{grid-template-columns:1fr}
  .rail{position:static;height:auto;border-right:none;
-  border-bottom:1px solid var(--rule);padding:16px 18px}
+  border-bottom:1px solid var(--rule);padding:10px 18px}
  .read{padding:22px 18px 70px;max-width:none}
- h2.sec,.bucket{scroll-margin-top:12px}
- .item h3{font-size:19.5px}
- .bucket b{font-size:20px}
+ h2.sec,.bucket,.tierhead{scroll-margin-top:12px}
+ /* 手机首屏的真正病灶：改版前左栏目录整块垂直排开要 270px，
+    加上 typeset 那一步给档位（第一档必读等）也进了目录之后涨到 496px——
+    实测第一条真正的文章标题被顶到 y=1075（132% 屏高，超过一整屏）。
+    目录本身没有错，错的是在窄屏上还按桌面那套竖排。收成横向一行药丸，
+    跟 .pages 页签一个做法：可横向划、不占垂直空间。 */
+ .railh{display:none}
+ .toc{flex-direction:row;overflow-x:auto;gap:6px;padding-bottom:1px;
+  scrollbar-width:none}
+ .toc::-webkit-scrollbar{display:none}
+ .toc a{border-left:none;border:1px solid var(--rule2);border-radius:20px;
+  padding:5px 12px;white-space:nowrap;font-size:12.5px}
+ .toc a.lv2{padding-left:12px;font-size:11.5px;border-style:dashed}
+ .toc a.lv3{padding-left:12px;font-size:10.5px;color:var(--ink3);opacity:.85}
+ .toc a.on{border-color:var(--c1)}
+ .toc .tn{margin-left:4px}
+ /* 上面这条不再需要旧的固定字号覆写——20.5(t1)/18.5(t2)/16.5(t3)/25(头条)
+    这套字号梯度在手机上同样成立，硬按一个尺寸拉平反而把 bolder 那一步
+    做出来的轻重又抹掉了。.bucket b 同理，桌面的 15px 眉题在手机上不用再改。 */
 }
 @media(prefers-reduced-motion:reduce){
  html{scroll-behavior:auto}
@@ -903,14 +919,22 @@ def digest_body(conn, date: str, favs: set[int]) -> str:
             grouped.setdefault(
                 bucket_of(r["published_at"], r["weight_lane"]) or "d7", []).append(r)
         n = 0
+        empty_labels: list[str] = []
         for key, label, hint in BUCKET_SECTIONS:
             items = grouped.get(key, [])
+            if not items:
+                # 空板块不再各自占一整块标题+提示——2026-08-08 那期「昨日新增」
+                # 0 篇，仍然按完整规格渲染标题栏，手机上把第一条真正的文章
+                # 顶到了 y=1075（132% 屏高，超过一整屏）。critique 2026-08-10
+                # P1 原话：「不许隐藏——隐藏会让人以为系统漏抓了」，这条约束
+                # 没变，只是不再让每个空板块单独抢一屏的位置：全部合并成
+                # 一行，放到本节最后（在真正有内容的板块之后），信息还在，
+                # 只是不再挡在最前面。
+                empty_labels.append(label)
+                continue
             out.append(f'<div class="bucket" {_anchor("b-" + key, label, 2, len(items))}>'
                        f'<b>{label}</b><span>{hint}</span>'
                        f'<span class="n">{len(items)} 篇</span></div>')
-            if not items:
-                out.append(f'<p class="noitem">{BUCKET_EMPTY[key]}</p>')
-                continue
             ordered = sorted(items, key=lambda x: (x["tier"] or 3, x["position"]))
             for tier, grp in groupby(ordered, key=lambda x: x["tier"] or 3):
                 group = list(grp)
@@ -934,6 +958,9 @@ def digest_body(conn, date: str, favs: set[int]) -> str:
                     out.append(_insight(r, favs, n, i, tier,
                                         is_lead=(n == 1),
                                         show_lane=uniform is None))
+        if empty_labels:
+            out.append(f'<p class="noitem">{"、".join(empty_labels)}：本次无新增。'
+                       f'不是漏抓，是这段时间确实没有新条目。</p>')
     if news:
         out.append(f'<h2 class="sec" {_anchor("sec-news", "新闻", 1, len(news))} '
                    f'style="margin-top:52px">新闻'
