@@ -195,8 +195,51 @@ python scripts/brief.py --finish
 同理：需要浏览器时走 `scripts/cdp.py`（后台标签页，不抢焦点），
 起子进程带 `**_bootstrap.no_window()`，否则会闪控制台黑窗。
 
-`config/settings.json` 里 `notion.database_id` 非空才同步 Notion；为空跳过，
-**不要自作主张建库**。
+### Notion 同步——真正要执行的三步，不是可选项
+
+`config/settings.json` 里 `notion.database_id` 非空才同步；为空跳过，
+**不要自作主张建库**（两个库已于 2026-08-01 建好，id 都在 `notion.*` 里）。
+
+**2026-08-10 修的 bug**：这条以前只在这份文件里写了一句「非空才同步」，
+没给具体步骤——具体步骤只写在 `agent/SKILL-claude-code.md` 那份运维参考里，
+从没被真正抄进每日执行清单。后果是每天都在悄悄跳过：查库发现连续 3 天、
+170 篇文章从未生成过同步 payload。**这份文件现在就是唯一要照做的清单**，
+不要再去翻运维参考文档现想步骤。
+
+```
+python scripts/notion_sync.py --build
+```
+
+**它现在会自动补全部积压的日子**，不只是今天——`--status` 会报清楚
+「已同步 N 天 · 待同步 N 天（具体哪几天）」。输出里给出待建的 `rows`。
+
+若 `rows` 非空：用 `notion-create-pages`，`parent` 传
+`{"type":"data_source_id","data_source_id":"<对应库的 data_source_id，
+从 notion.* 或本次 build 输出里取>"}`，`properties` 直接用每条 `rows` 里
+的字段（键名已经和库字段对齐，简报库与收藏库分开建）。
+
+**建完页面且确认没有报错之后**，必须跑：
+
+```
+python scripts/notion_sync.py --mark-synced
+```
+
+**不许跳过这一步**，也**不许在没有真的建完页面之前跑它**——它只读刚才
+`--build`生成的 payload 文件、把里面的日期和收藏标记成"已同步"，
+不会重新查库核实。标记早了 = 明明没同步却显示同步了，下次再也不会
+补这批数据，就是在制造这次要修的同一个 bug。
+
+**如果这次会话没有连上 Notion 连接器**（找不到 `notion-create-pages` 这类
+工具）：老实说明白，把 `--build` 生成的 payload 留在磁盘上（不要删），
+不要跑 `--mark-synced`，在汇报里如实说"今天没能同步 Notion，数据留着，
+下次连上再补"——这正是这个脚本从设计起就不联网、把 payload 留在磁盘的
+原因，不要因为这次连不上就绕过或假装完成。
+
+**首次运行、或怀疑有缺口时**：先用 Notion 相关工具看一眼简报库里最新几条
+的日期，跟 `--status` 报的"待同步日期"对一下，确认没有重复了再建页面——
+`data/notion_synced.json` 里 08-07 及更早的日期是本次修复时按"当时
+payload 文件的生成时间"推断出来的、不是核实过的事实，第一次真跑的时候
+留个心眼。
 
 页面结构（2026-08-08 改版，改动前先读 `scripts/render.py` 顶部的 Layout contract）：
 **顶栏常驻**（品牌 + 日期 + 页面导航 + 权限角标 + 搜索），左栏只放**本页目录**，

@@ -183,7 +183,7 @@ collect → wechat → bodies → quality → ads → paywall → dedupe
 |---|---|---|
 | `render.py` | 1132 | 生成 HTML / Markdown。零依赖、零 CDN、零构建：页面断网也能从磁盘打开。**改版式前先读文件顶部的 Layout contract**，以及 §7.6/§7.6.1 的版式改动记录 |
 | `server.py` | 384 | 本地网页版 + 反馈 API + 权重面板 |
-| `notion_sync.py` | 153 | 生成 Notion payload（本身不联网、不存 token） |
+| `notion_sync.py` | 278 | 生成 Notion payload（本身不联网、不存 token）。**自动补积压天数** + `data/notion_synced.json` 去重，见 §7.9 |
 
 **验收（判卷文件，见 AGENTS.md）**
 
@@ -518,6 +518,38 @@ Chrome 用 `triggers=None` 注册成无触发器任务，XML 模板里 `Hidden=t
 绝不能 `taskkill /IM chrome.exe` —— 那会连用户自己的 Chrome 一起杀。
 实测：我们的实例关掉、用户那 8 个进程一个没动；重新 `wake()` 后知乎 `z_c0` 还在
 （登录态存在磁盘 profile 里，不随进程走）。
+
+## 7.9 Notion 同步的两个真实 bug（2026-08-10 修）
+
+用户反馈"最近更新的文章都没有导入notion"，查下来是两个独立问题：
+
+**① 每日 routine 从来没有一步真正执行 Notion 同步。** 具体步骤只写在
+`agent/SKILL-claude-code.md` 那份运维参考文档里，每日 routine
+（`~/.claude/scheduled-tasks/pm-radar-daily/SKILL.md`）以前只有一句
+「`notion.database_id` 非空才同步」，没有把步骤抄进执行清单——于是每天
+都在悄悄跳过。查库实测：`data/notion_payload.json` 的生成时间停在 08-07，
+而 08-08/08-09/08-10 三天、170 篇文章的 payload 从未生成过。**现在 Notion
+同步的具体步骤只在 routine 那份文件里写一份**，运维参考文档改成指过去，
+不再各写一套（这正是本来会再次跑偏的地方）。
+
+**② `--build` 以前只建"今天"，且收藏每次全量重复打包。** `notion_sync.py`
+新增 `data/notion_synced.json` 记录已同步的日期与已同步的收藏
+`article_id`（不进 `db.py` 的 schema，这个文件自身就是状态源，也因此和
+`data/pmradar.db` 一样从不进 git）：
+
+- `--build` 默认扫**全部未同步的日期**，不再是"今天"这一个——积压补得回来
+- `build_favorite_rows` 只带**新收藏**（不在已同步记录里的），避免每次都把
+  收藏历史在 Notion 里重复建一遍页面
+- `--mark-synced` 只读刚 build 出的 payload、把日期和收藏标记为已同步——
+  **必须在 Claude 用 `notion-create-pages` 真正建完页面、确认没报错之后
+  才能跑**；标记早了 = 明明没同步却显示同步，下次不会再补，等于把这次修的
+  bug 换个方式重犯
+
+`data/notion_synced.json` 里 **08-07 及更早的日期是推断出来的**（按当时
+payload 文件的生成时间倒推"大概率同步过"），**不是核实过的事实**——本次
+修复时没有连接 Notion 的会话可以核实。接手方第一次真跑同步时，应该先用
+Notion 工具看一眼简报库里最新几条的日期，跟 `--status` 报的"待同步日期"
+对一下，确认没有重复了再建页面。
 
 ## 8. 接手后建议先做的三件事
 

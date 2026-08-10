@@ -255,16 +255,16 @@ python scripts/server.py
 两库通过收藏库的「关联简报」双向 relation 连着（简报侧显示为「被收藏」）。
 id 已写进 `config/settings.json` 的 `notion.*`，**不要重复建库**。
 
-每日同步：
+**每日同步的具体步骤不再写在这里** —— 2026-08-10 之前这份文档是唯一写着
+完整步骤的地方，而每日 routine（`~/.claude/scheduled-tasks/pm-radar-daily/
+SKILL.md`）只有一句「非空才同步」，没抄步骤过去，结果连续 3 天、170 篇
+文章从未同步。**唯一事实源现在是 routine 那份文件的"Notion 同步"一节**，
+这里只留库的身份信息（上表）备查，别在这两处各写一套、早晚又岔开。
 
-```bash
-python scripts/notion_sync.py --build      # 生成 data/notion_payload.json
-```
-
-然后用 `notion-create-pages`，`parent` 传 `{"type":"data_source_id","data_source_id":"<上表>"}`，
-`properties` 直接用 payload 里 `rows` 的每一项（键名已经和库字段对齐）。
 `notion_sync.py` 本身不联网、不存 token —— 写库这一步只走连接器，
-所以失败也只是 payload 留在磁盘上，不会丢数据。
+build 失败或没连上连接器都只是 payload 留在磁盘上，不会丢数据；
+但**只有真的确认页面建成功之后才能跑 `--mark-synced`**，标记早了
+等于把这次修的 bug 换个方式重犯一遍。
 
 要重建库时才需要写回 id：
 
