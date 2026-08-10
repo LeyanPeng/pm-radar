@@ -257,38 +257,53 @@ border-left:3px solid var(--rule);border-radius:0 7px 7px 0;
 transition:background .14s,color .14s,border-color .14s}
 .toc a:hover{background:var(--sunk);color:var(--ink);border-left-color:var(--rule2)}
 .toc a.lv2{padding-left:24px;font-size:13.5px;font-weight:500;color:var(--ink3)}
+/* lv3 = 档位（第一档必读 等）。critique 2026-08-10 point (iv)：以前档位
+   不在目录里，「跳到第一档必读」做不到。缩得比 lv2 更进一步、字号更小，
+   视觉上明确是 lv2（时间分组）之下的孙级。 */
+.toc a.lv3{padding-left:34px;font-size:12px;font-weight:500;color:var(--ink3)}
 .toc a.on{background:var(--c1w);color:var(--c1e);border-left-color:var(--c1)}
-.toc a.lv2.on{color:var(--c1e);font-weight:600}
+.toc a.lv2.on,.toc a.lv3.on{color:var(--c1e);font-weight:600}
 .toc .tn{margin-left:auto;font-family:var(--fn);font-size:12px;color:var(--ink3);
 font-variant-numeric:lining-nums tabular-nums;font-weight:500}
 .toc a.on .tn{color:var(--c1)}
 
-/* ── 板块标题：三级，各自认领一个主题色 ─────────────────────── */
-/* 一级=朱砂实底块，二级=黛青前边框，三级=小号字标签。
-   一眼能分出层级，也就一眼能找到要跳的地方。 */
-h2.sec{font-family:var(--fd);font-size:18px;font-weight:700;letter-spacing:.06em;
-color:var(--c1e);margin:0 0 24px;padding:9px 16px;display:flex;align-items:baseline;
+/* ── 板块标题：三级，字号顺序改成真的跟结构顺序一致 ───────────── */
+/* impeccable critique 2026-08-10 的 P1：改版前 h2.sec 18px(一级) <
+   .bucket b 22px(二级)、也 < .item h3 20.5px(四级)——章节标题比它自己
+   嵌套着的时间分组标题还小，结构上是倒挂的。
+   现在：h2.sec 是唯一真正的「标题」，字号最大；.bucket 降格成排版意义上的
+   眉题/kicker（小号、加宽字距、细边框）——报刊惯例里分组标签本来就该比
+   正文标题安静，不是拿大字号跟标题抢；.tierhead 从 11.5 提到 13px，
+   同时进 TOC 当第三级（见 digest_body 里对 _anchor 的调用）。
+   字号顺序：h2.sec 21 > .item h3（基准 20.5，见上面档位分级）
+             > .bucket 15（眉题）> .tierhead 13（小标签）。
+   不是严格按嵌套深度递减——那样会把文章标题做成全页最小字，
+   对一个要"扫标题"的产品是反的。这里选的是编辑部惯例：内容标题最显眼，
+   结构性的分组/标签退到背景当坐标，不当竞争对手。 */
+h2.sec{font-family:var(--fd);font-size:21px;font-weight:700;letter-spacing:.04em;
+color:var(--c1e);margin:0 0 24px;padding:10px 16px;display:flex;align-items:baseline;
 gap:10px;background:var(--c1w);border-left:5px solid var(--c1);
 border-radius:0 8px 8px 0;scroll-margin-top:calc(var(--top) + 16px)}
 h2.sec .n{margin-left:auto;font-family:var(--fn);font-size:13px;font-weight:600;
 letter-spacing:.02em;color:var(--c1);font-variant-numeric:lining-nums tabular-nums}
-.bucket{display:flex;align-items:baseline;gap:12px;margin:42px 0 4px;
-padding:6px 0 8px 14px;border-left:5px solid var(--c2);
+.bucket{display:flex;align-items:baseline;gap:11px;margin:58px 0 4px;
+padding:4px 0 6px 12px;border-left:3px solid var(--c2);
 scroll-margin-top:calc(var(--top) + 16px)}
-.bucket b{font-family:var(--fd);font-size:22px;font-weight:700;letter-spacing:.01em;
+.bucket b{font-family:var(--fb);font-size:15px;font-weight:700;letter-spacing:.05em;
 color:var(--c2e)}
 .bucket span{font-size:12px;color:var(--ink3);letter-spacing:.03em}
 .bucket .n{margin-left:auto;font-family:var(--fn);font-size:13px;font-weight:600;
 color:var(--c2);font-variant-numeric:lining-nums tabular-nums}
-.tierhead{display:flex;align-items:center;gap:9px;margin:28px 0 4px}
-.tierhead b{font-size:11.5px;letter-spacing:.14em;color:var(--c1e);font-weight:700;
-background:var(--c1w);padding:2px 9px;border-radius:4px}
+.tierhead{display:flex;align-items:center;gap:9px;margin:38px 0 4px;
+scroll-margin-top:calc(var(--top) + 16px)}
+.tierhead b{font-size:13px;letter-spacing:.13em;color:var(--c1e);font-weight:700;
+background:var(--c1w);padding:2.5px 10px;border-radius:4px}
 .tierhead span{font-size:11.5px;color:var(--ink3)}
 
 /* ── 长文条目 ─────────────────────────────────────────────── */
 /* 不用卡片。24 个方框会把版面切碎，读起来比内容本身还吵。
    靠留白 + 一道发丝线分隔，序号退到左侧沟槽里。 */
-.item{padding:20px 0 18px;border-bottom:1px solid var(--rule);
+.item{padding:16px 0 14px;border-bottom:1px solid var(--rule);
 animation:rise .42s ease-out backwards;animation-delay:calc(min(var(--i,0),7) * 34ms)}
 .item:last-child{border-bottom:none}
 .ihead{display:flex;gap:14px}
@@ -909,8 +924,11 @@ def digest_body(conn, date: str, favs: set[int]) -> str:
                 badge = (f'<span class="tierlane {uniform}">全部'
                          f'{"AI" if uniform == "ai" else "商业"}</span>'
                          if uniform else "")
-                out.append(f'<div class="tierhead"><b>{TIER_LABEL.get(tier, "")}</b>'
-                           f'<span>{TIER_HINT.get(tier, "")}</span>{badge}</div>')
+                out.append(
+                    f'<div class="tierhead" '
+                    f'{_anchor(f"t-{key}-{tier}", TIER_LABEL.get(tier, ""), 3, "")}>'
+                    f'<b>{TIER_LABEL.get(tier, "")}</b>'
+                    f'<span>{TIER_HINT.get(tier, "")}</span>{badge}</div>')
                 for i, r in enumerate(group):
                     n += 1
                     out.append(_insight(r, favs, n, i, tier,
