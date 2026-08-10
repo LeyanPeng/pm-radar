@@ -316,6 +316,14 @@ font-weight:600;letter-spacing:.005em}
 background-size:0 1.5px;background-repeat:no-repeat;background-position:0 100%;
 transition:background-size .22s}
 .item h3 a:hover{color:var(--c1e);background-size:100% 1.5px}
+/* :visited 之前被 a{color:inherit} 全局抹掉了。用户 2C：全天断续读，
+   同一份简报会开合好几次——:visited 是浏览器免费给的续读信号，
+   不用碰任何 JS/数据就能回答"这条我读过了吗"，critique 把它列为
+   "两行 CSS 解决一半问题、离线也生效"的那类现成修法。只用在
+   标题链接（真正代表"点开读过原文"的那个动作），不影响摘抄内的引文链接
+   （本来也没有）或页面导航。 */
+.item h3 a:visited{color:var(--ink3)}
+.item h3 a:visited:hover{color:var(--c1e)}
 .meta{font-size:12px;color:var(--ink3);display:flex;gap:7px;flex-wrap:wrap;
 align-items:center;margin-bottom:10px}
 .meta .src{color:var(--ink2)}
@@ -387,17 +395,50 @@ color:var(--ink2)}
 .quotes li::after{content:"」";color:var(--rule2);font-family:var(--fd)}
 
 /* ── 动作条 ───────────────────────────────────────────────── */
-/* 平时压到 55% 不抢视线，指针悬停或键盘聚焦时才亮起来。
-   不压得更狠是有意的：偏好学习正缺样本，按钮看不见就没人点。
-   触屏没有 hover，那里一直是全亮的。 */
-.acts{display:flex;gap:7px;margin-top:12px;opacity:.55;transition:opacity .18s}
+/* 平时压到 80% 不抢视线，指针悬停或键盘聚焦时才亮到 100%。
+   impeccable critique 2026-08-10 的 P2：改版前压到 .55、文字色又是
+   --ink3，两个「调暗」的动作叠在一起，实测有效对比度只有 2.18:1（浅色）
+   / 2.34:1（深色），比 AA 门槛低了一半——这两个按钮正是偏好学习最缺的
+   反馈入口（还差 19 次点击才启动权重学习），看不清就没人点，
+   等于自己把样本量掐死了。现在只留一层调暗（.8），文字色也从 --ink3
+   换成对比度更高的 --ink2，边框用 color-mix 提到能过 3:1
+   （WCAG 1.4.11 对控件边界的要求；原来的 --rule 本来就是给分隔线用的
+   发丝线，不是设计给边框用的颜色）。
+   触屏没有 hover，那里一直是全亮的，且 44px 触屏底线只加给日常阅读区
+   （.item / 新闻列表）——候选池 /pool 一天要扫几百条，是刻意做成
+   密集单行的反馈面，44px 高的按钮会把它拖回原来"一天只有几十条反馈"
+   的窄样本问题，不适用同一条规则。 */
+.acts{display:flex;gap:7px;margin-top:12px;opacity:.85;transition:opacity .18s}
 .item:hover .acts,.acts:focus-within,li:hover>.acts,li:hover .acts{opacity:1}
 @media(hover:none){.acts{opacity:1}}
-.acts button{border:1px solid var(--rule);background:transparent;color:var(--ink3);
+/* 边框用 --ink3、文字用 --ink2，都是「未调暗时已经达标」的颜色
+   （--ink3 对纸色 5.06:1，--ink2 对纸色 7.65:1）——上面 .acts 的 .85
+   只是再压一点，不是唯一的达标手段。第一版把边框配成
+   color-mix(--ink3 55%, --rule) 想营造更淡的线，结果混出来的颜色
+   未调暗前就只有 2.48:1，叠上 .8 透明度更只剩 2.01:1，比 3:1 还差一截——
+   量出来才发现"淡一点"和"合规"是两个方向相反的目标，不能既要好看
+   又拿达标线之下的颜色去调。 */
+.acts button{border:1px solid var(--ink3);
+background:transparent;color:var(--ink2);
 border-radius:5px;padding:2.5px 10px;cursor:pointer;font:inherit;font-size:11.5px}
 .acts button:hover{border-color:var(--c1);color:var(--c1e);background:var(--c1w)}
 .acts button.on{background:var(--c1);color:#fff;border-color:var(--c1e)}
-[data-aid].gone{opacity:.3}
+.item .acts button,ol.news .acts button{min-height:32px}
+@media(hover:none){
+ .item .acts button,ol.news .acts button{min-height:44px;padding:2.5px 14px}
+}
+
+/* 「✕没用」之后：以前整条压到 opacity:.3，11.5-16px 的正文文字在这个
+   透明度下只剩 1.93:1，等于"存在但读不出来"，还继续占着 306-394px 的
+   完整卡片高度。改成收成一行——标题保留、可辨认（.5 透明度足够表达
+   "已处理"），概括/摘抄/元信息/动作条一律收起，不再需要用不透明度
+   假装"读不到"。 */
+.item.gone,ol.news li.gone{opacity:1;padding-top:8px;padding-bottom:8px}
+.item.gone .meta,.item.gone .verdict,.item.gone details.ex,.item.gone .acts,
+ol.news li.gone .nmeta,ol.news li.gone .nv,ol.news li.gone .acts{display:none}
+.item.gone h3,ol.news li.gone .ntitle{opacity:.5;font-size:15px}
+.item.gone .ihead{gap:10px}
+ol.pool li.gone{opacity:.5}
 
 /* ── 新闻 ─────────────────────────────────────────────────── */
 /* 标题独占一行、上字号、用标题体 —— 之前它和概括挤在同一行同一号，
@@ -412,6 +453,8 @@ font-variant-numeric:lining-nums tabular-nums}
 .ntitle{font-family:var(--fd);font-size:17.5px;font-weight:600;line-height:1.46;
 display:block;margin-bottom:3px}
 .ntitle:hover{color:var(--c1e)}
+.ntitle:visited{color:var(--ink3)}
+.ntitle:visited:hover{color:var(--c1e)}
 .nmeta{font-size:11.5px;color:var(--ink3);margin-bottom:6px;display:flex;gap:7px;
 flex-wrap:wrap;align-items:center}
 .nv{font-size:15px;line-height:1.76;color:var(--ink2);margin:0}
