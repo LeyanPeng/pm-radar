@@ -179,14 +179,15 @@
     "always_on": true
   },
   "notion": {
-    "enabled": true,
-    "database_id": "7b96eb51-0112-4580-81bf-147aad6ae6d5",
+    "_comment": "留空 = 不同步，这是发布模板的默认状态。真实 id 属于运行这份代码的人自己的工作区，不属于这个仓库——填自己的 id 时不要改这个文件，改 config/settings.local.json（同目录新建一份，写 {\"notion\":{...}}，这个文件名已经在 .gitignore 里，不会被提交）。见 notion_sync.py 顶部注释与 README。",
+    "enabled": false,
+    "database_id": "",
     "parent_page_id": "",
-    "data_source_id": "7df09f9a-9e28-439b-88c0-b7efc294cd49",
-    "favorites_database_id": "cd1f5369-a686-4a86-b2ae-64194072bde2",
-    "favorites_data_source_id": "65f29870-d6fe-442a-b519-3bb6abe84444",
-    "digest_url": "https://app.notion.com/p/7b96eb510112458081bf147aad6ae6d5",
-    "favorites_url": "https://app.notion.com/p/cd1f5369a6864a86b2ae64194072bde2"
+    "data_source_id": "",
+    "favorites_database_id": "",
+    "favorites_data_source_id": "",
+    "digest_url": "",
+    "favorites_url": ""
   },
   "output": {
     "timezone": "Asia/Shanghai",

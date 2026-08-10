@@ -129,7 +129,8 @@ collect → wechat → bodies → quality → ads → paywall → dedupe
 
 | 文件 | 行数 | 作用 |
 |---|---|---|
-| `settings.json` | — | 全部可调参数：权重、配额、窗口、阈值、`llm` 段 |
+| `settings.json` | — | 全部可调参数：权重、配额、窗口、阈值、`llm` 段。**发布模板**，`notion.*` 默认留空 |
+| `settings.local.json` | — | 本机专属覆盖（不进 git，见 `.gitignore`）。真实 Notion id 这类"指向某个真人工作区"的值写这里，`config/__init__.py:settings()` 深合并在模板之上；`update_setting()` 也只写这个文件，不再碰模板 |
 | `sources.py` | 303 | 40+ 信源定义（url / adapter / tier / lane / 是否启用） |
 | `lexicon.py` | 453 | 中英文词表：连接词桶、论断标记、广告特征、体裁判据 |
 | `gazetteer.py` | 689 | 532 个实体种子（机构/模型/产品/人物）+ 归一化规则 |

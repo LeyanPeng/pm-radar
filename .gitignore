@@ -11,3 +11,5 @@ __pycache__/
 data/notion_payload.json
 data/notion_synced.json
 data/brief-pack.json
+data/drafts.json
+config/settings.local.json

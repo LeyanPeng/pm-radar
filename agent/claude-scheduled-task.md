@@ -197,8 +197,11 @@ python scripts/brief.py --finish
 
 ### Notion 同步——真正要执行的三步，不是可选项
 
-`config/settings.json` 里 `notion.database_id` 非空才同步；为空跳过，
-**不要自作主张建库**（两个库已于 2026-08-01 建好，id 都在 `notion.*` 里）。
+`settings()`（合并了 `config/settings.json` 模板与本机的
+`config/settings.local.json`，后者不进 git）里 `notion.database_id`
+非空才同步；为空跳过，**不要自作主张建库**（两个库已于 2026-08-01 建好，
+真实 id 在本机的 `config/settings.local.json` 里，模板本身故意留空——
+2026-08-10 上传 GitHub 前把真实 id 从模板挪出去的，见 `docs/HANDOFF.md` §7.9）。
 
 **2026-08-10 修的 bug**：这条以前只在这份文件里写了一句「非空才同步」，
 没给具体步骤——具体步骤只写在 `agent/SKILL-claude-code.md` 那份运维参考里，
