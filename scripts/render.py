@@ -27,6 +27,7 @@ import json
 import os
 import re
 from datetime import datetime, timedelta, timezone
+from itertools import groupby
 
 import _bootstrap  # noqa: F401
 
@@ -306,6 +307,35 @@ align-items:center;margin-bottom:10px}
 .verdict{margin:0;font-size:16px;line-height:1.82;color:var(--ink)}
 .verdict b,.verdict strong{font-weight:600;
 box-shadow:inset 0 -.42em 0 var(--c1w)}
+
+/* ── 档位轻重：全天头条 > 第一档 > 第二档 > 第三档 ─────────────── */
+/* impeccable critique 2026-08-10 的 P3：24 条目高 306-394px（σ<25）、
+   每条概括都是 5 行、AI/商业 标签出现在 60/60 条——页面上没有任何东西
+   曾经更大、更短、或被省略，这种均匀本身就是"机器做的"读法。
+   这里不改一个字，只让版式按档位分出轻重：
+     lead（全天唯一，第一档第一条）  标题放大、摘抄默认展开
+     t1（第一档其余）                基准大小
+     t2（第二档）                    收紧一档
+     t3（第三档，"扫标题即可"）      再收紧，meta 单行、摘抄按钮更矮
+   `.item` 的通用规则仍是默认值，三个 t 类只覆盖差异，不必每条都重复声明。 */
+.item.lead h3{font-size:25px;line-height:1.36}
+.item.lead .verdict{font-size:17px;line-height:1.78}
+.item.lead .verdict::first-line{font-weight:600}
+.item.t2 h3{font-size:18.5px}
+.item.t2 .verdict{font-size:15px}
+.item.t3{padding:14px 0 12px}
+.item.t3 h3{font-size:16.5px;margin-bottom:4px}
+.item.t3 .verdict{font-size:13.5px;line-height:1.68;color:var(--ink2)}
+.item.t3 .meta{margin-bottom:6px}
+.item.t3 details.ex summary{padding:2px 7px 2px 6px;font-size:11px}
+.item.t3 .acts{margin-top:8px}
+
+/* 档位标题上的「全部AI/全部商业」提示，替代逐条重复的小标签
+   （见 digest_body：只在同档 ≥3 条且 lane 一致时才印这一处）。 */
+.tierlane{margin-left:6px;font-size:10.5px;letter-spacing:.04em;color:var(--ink3);
+font-weight:500;text-transform:none;background:none;padding:0}
+.tierlane.ai{color:var(--c2e)}
+.tierlane.biz{color:var(--warn)}
 
 /* 标签 */
 .chip{font-size:10.5px;letter-spacing:.05em;padding:1.5px 7px;border-radius:3px;
@@ -606,9 +636,12 @@ def _perm_chip(conn) -> str:
             f'不是没有内容，是没权限拿。</p><ul>{items}</ul></div></div></div>')
 
 
-def _chips(r) -> str:
-    out = ['<span class="chip ai">AI</span>' if r["lane"] == "ai"
-           else '<span class="chip biz">商业</span>']
+def _chips(r, *, show_lane: bool = True) -> str:
+    # show_lane=False：本档整组都是同一个 lane 时，调用方已经在档位标题上
+    # 印过一次「全部AI/全部商业」，逐条再重复同一个标签就是纯噪音——
+    # 实测 2026-08-08 那期 AI/商业 标签出现在 60/60 条，信息量为零。
+    out = (['<span class="chip ai">AI</span>' if r["lane"] == "ai"
+            else '<span class="chip biz">商业</span>'] if show_lane else [])
     # 徽章说的是**直通的理由**，不是信源层级。以前拿 source_tier=='S' 推，
     # 结果虎嗅镜像的普通稿也顶着「公众号直通」——既不是公众号，也不是直通。
     # 现在照 allocate 写下的原文显示：公众号读得到就写公众号，读不到走官网替补
@@ -634,8 +667,16 @@ def _acts(aid: int, favs: set[int]) -> str:
             f'</button><button data-act="dismiss">✕ 没用</button></div>')
 
 
-def _insight(r, favs: set[int], n: int, i: int) -> str:
-    """一条长文。默认态只有标题 + 概括，摘抄折在 <details> 里。"""
+def _insight(r, favs: set[int], n: int, i: int, tier: int, *,
+             is_lead: bool = False, show_lane: bool = True) -> str:
+    """一条长文。默认态只有标题 + 概括，摘抄折在 <details> 里。
+
+    tier（1/2/3）与 is_lead 只用于挑 CSS 类，不改变任何数据或筛选结果——
+    见 render.py 顶部 Layout contract 与 impeccable critique 2026-08-10 的
+    P3：24 条目高 306-394px、每条概括都是 5 行，均匀到没有一处大小差异，
+    这正是"AI 味"的来源。给全天唯一的头条（第一档第一条）放大字号、
+    摘抄默认展开；三档依次收紧，制造出真正的轻重，而不是改写任何文字。
+    """
     aid = r["article_id"] if "article_id" in r.keys() else r["id"]
 
     excerpt = ""
@@ -647,7 +688,8 @@ def _insight(r, favs: set[int], n: int, i: int) -> str:
             quotes = [raw]
         if isinstance(quotes, list) and quotes:
             lis = "".join(f"<li>{esc(q)}</li>" for q in quotes)
-            excerpt = (f'<details class="ex"><summary>精华摘抄'
+            open_attr = " open" if is_lead else ""
+            excerpt = (f'<details class="ex"{open_attr}><summary>精华摘抄'
                        f'<span class="exn">{len(quotes)} 段</span></summary>'
                        f'<ul class="quotes">{lis}</ul></details>')
     if not excerpt:
@@ -666,10 +708,11 @@ def _insight(r, favs: set[int], n: int, i: int) -> str:
 
     title = (r["headline"] if "headline" in r.keys() and r["headline"]
              else r["title"])
-    return f"""<article class="item" data-aid="{aid}" style="--i:{i}">
+    cls = f"item t{tier}" + (" lead" if is_lead else "")
+    return f"""<article class="{cls}" data-aid="{aid}" style="--i:{i}">
 <div class="ihead"><span class="rank">{n:02d}</span><div class="ibody">
 <h3><a href="/go/{aid}" target="_blank" rel="noopener">{esc(title)}</a></h3>
-<div class="meta">{_chips(r)}<span class="src">{esc(r['source'])}</span>
+<div class="meta">{_chips(r, show_lane=show_lane)}<span class="src">{esc(r['source'])}</span>
 <span>{esc(to_bj(r['published_at']))}</span></div>
 <p class="verdict">{verdict}</p>
 {excerpt}
@@ -853,15 +896,26 @@ def digest_body(conn, date: str, favs: set[int]) -> str:
             if not items:
                 out.append(f'<p class="noitem">{BUCKET_EMPTY[key]}</p>')
                 continue
-            cur = None
-            for i, r in enumerate(sorted(items,
-                                         key=lambda x: (x["tier"] or 3, x["position"]))):
-                if r["tier"] != cur:
-                    cur = r["tier"]
-                    out.append(f'<div class="tierhead"><b>{TIER_LABEL.get(cur, "")}</b>'
-                               f'<span>{TIER_HINT.get(cur, "")}</span></div>')
-                n += 1
-                out.append(_insight(r, favs, n, i))
+            ordered = sorted(items, key=lambda x: (x["tier"] or 3, x["position"]))
+            for tier, grp in groupby(ordered, key=lambda x: x["tier"] or 3):
+                group = list(grp)
+                lanes = {g["lane"] for g in group}
+                # 三条以上且全是同一个 lane 时，在档位标题上说一次「全部AI」，
+                # 逐条的 AI/商业 标签就不用再重复——量出来的：60/60 条贴同一个
+                # 标签等于零信息量。样本小（1-2 条）时保留逐条标签，
+                # 一句「全部AI」反而比两个小徽章更啰嗦。
+                uniform = (lanes.pop() if len(lanes) == 1 and len(group) >= 3
+                          else None)
+                badge = (f'<span class="tierlane {uniform}">全部'
+                         f'{"AI" if uniform == "ai" else "商业"}</span>'
+                         if uniform else "")
+                out.append(f'<div class="tierhead"><b>{TIER_LABEL.get(tier, "")}</b>'
+                           f'<span>{TIER_HINT.get(tier, "")}</span>{badge}</div>')
+                for i, r in enumerate(group):
+                    n += 1
+                    out.append(_insight(r, favs, n, i, tier,
+                                        is_lead=(n == 1),
+                                        show_lane=uniform is None))
     if news:
         out.append(f'<h2 class="sec" {_anchor("sec-news", "新闻", 1, len(news))} '
                    f'style="margin-top:52px">新闻'
