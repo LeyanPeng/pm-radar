@@ -390,11 +390,13 @@ ol.pool .src{color:var(--ink3);font-size:11.5px}
 ol.pool .acts{margin:0;gap:5px}
 
 /* ── 提示 / 空态 / 表格 ────────────────────────────────────── */
-.perm{border:1px solid var(--warn);border-left-width:3px;border-radius:6px;
-background:color-mix(in srgb,var(--warn) 7%,transparent);
-padding:12px 15px;margin-bottom:26px;font-size:13.5px}
-.perm h3{margin:0 0 6px;font-size:13px;color:var(--warn);letter-spacing:.03em}
-.perm ul{margin:0;padding-left:18px}.perm li{margin:4px 0}
+/* 这里原本还有一整块 `.perm` —— 正文顶部那条权限横幅的样式。横幅在
+   2026-08-09 搬进顶栏改成角标后，这块没跟着删；而角标的选择器又正好也叫
+   `.perm`，两条同优先级、这条更靠后，于是它赢了。
+   后果实测（注入真实角标）：角标变成 116.4×55px、top=-13px，从 56px 高的
+   顶栏里翻出去 13px，`.tools` 被撑到 81px。
+   平时看不见只因为权限项恰好都 resolved —— 也就是说，它只在「今天真有东西
+   没拿到」的那天现形，正是页面最需要可信的那天。已删。 */
 .note{color:var(--ink3);font-size:13px;line-height:1.7;margin:10px 0 0;
 padding:10px 13px;background:var(--paper2);border-radius:6px}
 .noitem{color:var(--ink3);font-size:13px;padding:12px 0 2px;font-style:italic}
