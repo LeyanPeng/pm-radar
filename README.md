@@ -1,5 +1,7 @@
 # PM Radar
 
+**[中文](README.md)** · [English](README.en.md)
+
 面向 AI 产品经理的每日资讯筛选与摘要产品。零第三方依赖（Python 标准库 + curl）。
 
 > **第一次接手这个项目？**
